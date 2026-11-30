@@ -53,8 +53,9 @@ export WANDB_MODE="${WANDB_MODE:-disabled}"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 set -euo pipefail
 
-# DATASETS (space list) overrides the six GEO-Bench tasks, e.g. DATASETS="chestxray14 chexpert vindr_cxr_kaggle"
-read -r -a DATASETS <<<"${DATASETS:-m_eurosat m_brick_kiln m_pv4ger m_so2sat m_forestnet m_bigearthnet}"
+# EXTRACT_DATASETS (space list) overrides the six GEO-Bench tasks, e.g. EXTRACT_DATASETS="chestxray14 chexpert
+# vindr_cxr_kaggle". Not DATASETS: tsweight_k28.sbatch reads that name, and --export=ALL would carry it here.
+read -r -a DATASETS <<<"${EXTRACT_DATASETS:-m_eurosat m_brick_kiln m_pv4ger m_so2sat m_forestnet m_bigearthnet}"
 IDX="${SLURM_ARRAY_TASK_ID:?submit with --array=0-<N-1> (one dataset of DATASETS per array index)}"
 [ "$IDX" -ge 0 ] && [ "$IDX" -lt "${#DATASETS[@]}" ] || { echo "FATAL: array index $IDX not in 0..$((${#DATASETS[@]} - 1))" >&2; exit 1; }
 DATASET="${DATASETS[$IDX]}"
@@ -79,6 +80,13 @@ print(al['arm'], lora_tag(al), int(m['cfg']['lora_rank']), float(m['cfg']['lora_
 [ -n "$ARM" ] && [ -n "$LORA_TAG" ] && [ -n "$LORA_RANK" ] && [ -n "$LORA_ALPHA" ] || { echo "FATAL: empty ARM/LORA_TAG/LORA_RANK/LORA_ALPHA from $RUN_DIR/meta.json" >&2; exit 1; }
 CKPT_SHA1="$(sha1sum "$CKPT" | cut -d' ' -f1)"
 # The frozen caches' block list and t grid (k=28, the aligned block, is among the blocks).
+# Chest X-ray datasets (design 6.4 / 8.3): BLOCKS must be given (28 plus one, e.g. 28-56; the 14-block
+# default would be about 125 GB per row, an estimate) and the scratch quota is checked before writing.
+KIND="$(python3 -m eval.official_tree kind "$DATASET")"  # assignment: an unknown dataset stops the job (set -e)
+if [ "$KIND" = cxr ]; then
+    : "${BLOCKS:?FATAL: chest X-ray dataset: set BLOCKS explicitly (design 8.3: block 28 plus one, e.g. 28-56)}"
+    python3 -I experiments/isaac/cxr/quota_guard.py --min-free-gb 200
+fi
 BLOCKS="${BLOCKS:-4-8-12-18-19-24-28-33-38-43-48-54-55-56}"
 read -r -a BLOCK_LIST <<<"${BLOCKS//-/ }"
 [ "${#BLOCK_LIST[@]}" -ge 2 ] || { echo "FATAL: BLOCKS needs >= 2 blocks (multi-block cache; the matrix pins one of them)" >&2; exit 1; }

@@ -2,6 +2,7 @@
 
     python -m eval.official_tree verify <dataset> <tree root>
     python -m eval.official_tree out <dataset> <default output dir>
+    python -m eval.official_tree kind <dataset>        # prints "cxr" or "geobench"; unknown -> exit 1
 
 `verify` checks an exported probe tree against its manifest before any feature is extracted:
 GEO-Bench tasks (eval.features.OFFICIAL) through export_geobench (the line the scripts ran
@@ -57,13 +58,32 @@ def verify(dataset: str, root: str) -> None:
     X.check_cxr_manifest(dataset, manifest, write=False)
 
 
+def _check_store(store: str) -> None:
+    mode = stat.S_IMODE(os.stat(store).st_mode)
+    if mode != 0o700:
+        raise SystemExit(f"{store}: mode {mode:o}, expected 700 -- refusing to write chest X-ray features")
+
+
+def require_store(dataset: str, path: str) -> None:
+    """The extractors' own guard (eval.extract_dino, tasks/extraction.py), so it holds however they
+    are called, not only from the job scripts: a chest X-ray output must lie inside the mode-700 store."""
+    if not is_cxr(dataset):
+        return
+    store = cxr_store()
+    _check_store(store)
+    real = os.path.realpath(path)
+    if os.path.commonpath([real, store]) != store:
+        raise SystemExit(
+            f"{dataset}: output {path} is outside the CXR store {store} -- refusing (pass an output dir "
+            f"from `python -m eval.official_tree out {dataset} <default>`)"
+        )
+
+
 def out_dir(dataset: str, default: str) -> str:
     if not is_cxr(dataset):
         return default
     store = cxr_store()
-    mode = stat.S_IMODE(os.stat(store).st_mode)
-    if mode != 0o700:
-        raise SystemExit(f"{store}: mode {mode:o}, expected 700 -- refusing to write chest X-ray features")
+    _check_store(store)
     rel = default[len("models/") :] if default.startswith("models/") else default
     if os.path.isabs(rel):  # an explicit override: allowed only inside the store
         path = rel
@@ -84,9 +104,13 @@ def main(argv=None) -> int:
     o = sub.add_parser("out")
     o.add_argument("dataset")
     o.add_argument("default")
+    k = sub.add_parser("kind")
+    k.add_argument("dataset")
     a = p.parse_args(argv)
     if a.cmd == "verify":
         verify(a.dataset, a.root)
+    elif a.cmd == "kind":
+        print("cxr" if is_cxr(a.dataset) else "geobench")
     else:
         print(out_dir(a.dataset, a.default))
     return 0

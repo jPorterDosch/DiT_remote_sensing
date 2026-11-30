@@ -98,3 +98,17 @@ def test_flux_registry_serves_the_cxr_datasets():
 
     assert set(F.OFFICIAL_CXR) <= set(DATASETS)
     assert set(F.OFFICIAL) - {"m_eurosat"} <= set(DATASETS)
+
+
+def test_extractor_guard_refuses_a_cxr_output_outside_the_store(store, tmp_path, capsys):
+    OT.require_store("m_eurosat", str(tmp_path / "anywhere"))  # GEO-Bench: no-op
+    OT.require_store("chexpert", str(store / "feats" / "dino_feats"))  # inside: allowed
+    with pytest.raises(SystemExit, match="outside the CXR store"):
+        OT.require_store("chexpert", "results/eval_feats")  # extract_dino's default
+    with pytest.raises(SystemExit, match="outside the CXR store"):
+        OT.require_store("chestxray14", "./models")  # run.py's default save_dir
+    OT.main(["kind", "vindr_cxr_kaggle"])
+    OT.main(["kind", "m_so2sat"])
+    assert capsys.readouterr().out.split() == ["cxr", "geobench"]
+    with pytest.raises(SystemExit):
+        OT.main(["kind", "not_a_dataset"])  # an unknown key fails; the scripts' set -e stops there

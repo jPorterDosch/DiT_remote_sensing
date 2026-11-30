@@ -227,7 +227,13 @@ def main(argv=None) -> list[str]:
     elif args.dataset in F.OFFICIAL or args.dataset in F.OFFICIAL_CXR:
         jobs = {s: F.list_official_split(args.dataset, s) for s in F.official_spec(args.dataset)["sizes"]}
     else:
-        raise SystemExit(f"{args.dataset}: neither a CV_IDENTITY nor an OFFICIAL / OFFICIAL_CXR dataset")
+        raise SystemExit(
+            f"{args.dataset}: neither a CV_IDENTITY nor an OFFICIAL dataset (GEO-Bench or chest X-ray)"
+        )
+    if args.dataset in F.OFFICIAL_CXR:
+        from eval.official_tree import require_store
+
+        require_store(args.dataset, args.out_dir)  # chest X-ray features stay in the mode-700 store
     if args.max_images:
         jobs = {
             k: ([ps[i] for i in keep], ys[keep])

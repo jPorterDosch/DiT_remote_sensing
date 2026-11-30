@@ -46,13 +46,14 @@ export WANDB_MODE="${WANDB_MODE:-offline}"
 set -euo pipefail
 
 PRESET="${PRESET:?set PRESET to an eval/extract_dino.py PRESETS key (dinov3_vit7b16_web, dinov3_vit7b16_sat, dinov3_vitl16_web)}"  # no braces: they would close the expansion
-# DATASETS (space list) overrides the GEO-Bench registry, e.g. DATASETS="chestxray14 chexpert vindr_cxr_kaggle"
+# EXTRACT_DATASETS (space list) overrides the GEO-Bench registry, e.g. EXTRACT_DATASETS="chestxray14 chexpert
+# vindr_cxr_kaggle" (not DATASETS: tsweight_k28.sbatch reads that name and --export=ALL would carry it here)
 # --array=0-2; without it the array index -> OFFICIAL key, in registry order (unchanged).
 KEY="$(python3 -c "
 import sys
 from eval.features import OFFICIAL
 keys = sys.argv[2].split() or list(OFFICIAL)
-print(keys[int(sys.argv[1])])" "${SLURM_ARRAY_TASK_ID:?run as an array job}" "${DATASETS:-}")"
+print(keys[int(sys.argv[1])])" "${SLURM_ARRAY_TASK_ID:?run as an array job}" "${EXTRACT_DATASETS:-}")"
 SMOKE="${SMOKE:-0}"
 # DEVICE=cpu: float32 extraction on a CPU node, for a model small enough (ViT-L) when no GPU slot
 # is free:  PRESET=dinov3_vitl16_web DEVICE=cpu sbatch -p short -q short -t 3:00:00 --gpus-per-task=0 \
@@ -70,6 +71,10 @@ else
     OUT=models/dino_feats; CAP=()
 fi
 OUT="$(python3 -m eval.official_tree out "$KEY" "$OUT")"  # chest X-ray: the mode-700 CXR store
+KIND="$(python3 -m eval.official_tree kind "$KEY")"  # assignment: an unknown key stops the job (set -e)
+if [ "$KIND" = cxr ]; then  # design 6.4: check the quota first
+    python3 -I experiments/isaac/cxr/quota_guard.py --min-free-gb 50
+fi
 echo "=== extract $KEY $PRESET device=$DEVICE smoke=$SMOKE -> $OUT $(date -Is)"
 
 TREE="$(python3 -c "import sys; from eval.features import official_spec; print(official_spec(sys.argv[1])['root'])" "$KEY")"

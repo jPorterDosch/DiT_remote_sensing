@@ -274,6 +274,10 @@ class ExtractionTask:
         # official test split for full-split probe evaluation. The split is stamped into
         # the cache FILENAME (multistep_{split}_feats_*) and meta.json, so a test cache
         # can never be globbed as a train cache.
+        from eval.official_tree import require_store
+
+        # after the argument guards, before any data is read: chest X-ray features stay in the mode-700 store
+        require_store(cfg.dataset.name, cfg.save_dir)
         extract_ds_full = dataset.get_data(cfg)[cfg.extract_split].dataset
         if not hasattr(extract_ds_full, "samples"):
             raise ValueError(
