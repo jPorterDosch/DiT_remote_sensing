@@ -66,8 +66,10 @@ def _check_store(store: str) -> None:
 
 def require_store(dataset: str, path: str) -> None:
     """The extractors' own guard (eval.extract_dino, tasks/extraction.py), so it holds however they
-    are called, not only from the job scripts: a chest X-ray output must lie inside the mode-700 store."""
-    if not is_cxr(dataset):
+    are called, not only from the job scripts: a chest X-ray output must lie inside the mode-700 store.
+    Any other dataset -- GEO-Bench, and the CV_IDENTITY / non-registry ones (resisc45, eurosat, spair)
+    that tasks/extraction.py also serves -- passes untouched (membership test, not official_spec)."""
+    if dataset not in F.OFFICIAL_CXR:
         return
     store = cxr_store()
     _check_store(store)

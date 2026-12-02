@@ -42,13 +42,21 @@ echo "arm $ARM_NAME: run $RUN_DIR, checkpoint $CKPT"
 # campus-gpu allows 6 submitted jobs per user (sacctmgr QOS MaxSubmitJobsPerUser): six arms finishing close
 # together would be refused there. Retry a refused submission every 5 min for up to 2.5 h, then fail loudly.
 submit() {
-    local out i
+    # the job id comes from stdout only: sbatch also prints notices on stderr (the OpenMP hint) even
+    # when the submission succeeds, so a merged stream would look like a failure -- and a retry would
+    # submit the job twice
+    local out err rc i
+    err="$(mktemp)"
     for i in $(seq 1 30); do
-        if out="$(sbatch --parsable "$@" 2>&1)" && [[ "$out" =~ ^[0-9]+ ]]; then echo "${out%%;*}"; return 0; fi
-        case "$out" in *QOSMaxSubmitJobPerUserLimit*|*"job submit limit"*) echo "submit refused (QOS limit), retry $i/30 in 5 min" >&2; sleep 300 ;;
-                       *) echo "FATAL: sbatch failed: $out" >&2; return 1 ;; esac
+        rc=0; out="$(sbatch --parsable "$@" 2>"$err")" || rc=$?
+        if [ "$rc" = 0 ] && [[ "$out" =~ ^[0-9]+ ]]; then rm -f "$err"; echo "${out%%;*}"; return 0; fi
+        if grep -q 'QOSMaxSubmitJobPerUserLimit\|job submit limit' "$err"; then
+            echo "submit refused (QOS limit), retry $i/30 in 5 min" >&2; sleep 300
+        else
+            echo "FATAL: sbatch failed (rc $rc): $(cat "$err") $out" >&2; rm -f "$err"; return 1
+        fi
     done
-    echo "FATAL: still over the QOS submit limit after 2.5 h" >&2; return 1
+    rm -f "$err"; echo "FATAL: still over the QOS submit limit after 2.5 h" >&2; return 1
 }
 
 CURVE="$(submit --nice=6000 --job-name="cxr14-curve-$ARM_NAME" \

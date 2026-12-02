@@ -1,8 +1,8 @@
 #!/bin/bash
 # ============================================================================
 # Probe-instrument gates of one chest X-ray dataset (design 9.4, eval/cxr_gates.py): label-shuffled
-# positive (real features beat shuffled train labels by >= 0.10, the remote-sensing control gate) and
-# null (the shuffled-label AUROC interval must contain 0.5),
+# positive (real features beat shuffled train labels by >= 0.10) and null (shuffled-label AUROC <= 0.55),
+# both as the remote-sensing control gate,
 # through the matrix's own probe (AUROC selection on val, one test evaluation, the dataset's
 # bootstrap unit). CPU only. Run once per dataset before any arm on it is quoted.
 #

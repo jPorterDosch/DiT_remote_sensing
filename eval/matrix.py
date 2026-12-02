@@ -464,7 +464,7 @@ def run(
                         {}
                         if proba is None
                         else {
-                            "proba": proba.astype(np.float32),
+                            "proba": proba.astype(np.float64),  # as scored: no float32 ties
                             "auroc_mean": np.array(sel["auroc_mean"]),
                             "micro_f1": np.array(P.metric(correct)),
                         }
@@ -660,6 +660,32 @@ def summarize(spec: dict, cells: dict) -> dict:
     return out
 
 
+def summarize_pairs(spec: dict, cells: dict) -> list[dict]:
+    """Chest X-ray paired differences named by spec["pairs"] ([A, B] -> B - A): mean per-label AUROC at
+    100 % labels on the SAME test images, with the dataset's bootstrap unit (design 7.2: the @224up vs
+    @448 gap; design 8.4: arm differences). Pairs whose cells are missing are skipped (MISSING rows)."""
+    out = []
+    for a, b in spec.get("pairs", []):
+        for dataset in spec["datasets"]:
+            if not S.is_cxr(dataset):
+                continue
+            ca = (cells.get(a, {}).get(dataset) or {}).get(1.0)
+            cb = (cells.get(b, {}).get(dataset) or {}).get(1.0)
+            if not ca or not cb:
+                continue
+            ca, cb = ca[0], cb[0]
+            if not np.array_equal(ca["labels"], cb["labels"]) or ca["paths"] != cb["paths"]:
+                raise SystemExit(
+                    f"pair {a} / {b} on {dataset}: test images differ or are ordered differently"
+                )
+            d, lo, hi = S.paired_auroc_delta(
+                cb["labels"], ca["proba"], cb["proba"], S.units(dataset, cb["paths"])
+            )
+            out.append({"a": a, "b": b, "dataset": dataset, "delta": d, "ci_lo": lo, "ci_hi": hi,
+                        "unit": S.UNIT_NOTE[dataset]})  # fmt: skip
+    return out
+
+
 def summarize_aulc(per_f: dict, fractions) -> float | None:
     if not all(f in per_f for f in fractions):
         return None
@@ -809,10 +835,19 @@ def plot_curves(spec: dict, summary: dict, out_dir: str) -> list[str]:
 def report(spec: dict, out_dir: str, accept_thread_share: bool = False) -> str:
     cells, missing = collect(spec, out_dir, accept_thread_share)
     summary = summarize(spec, cells)
+    pairs = summarize_pairs(spec, cells)
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
-        json.dump({"summary": summary, "missing": missing, "spec": spec}, f, indent=1, default=str)
+        json.dump(
+            {"summary": summary, "pairs": pairs, "missing": missing, "spec": spec}, f, indent=1, default=str
+        )
     md = tables_markdown(spec, summary, missing)
+    if pairs:
+        md += "\n### Paired differences at 100 % (B - A, mean per-label AUROC, 95 % interval)\n\n"
+        md += "".join(
+            f"- {p['dataset']}: {p['b']} - {p['a']} = {p['delta']:+.4f} [{p['ci_lo']:+.4f}, {p['ci_hi']:+.4f}] ({p['unit']})\n"
+            for p in pairs
+        )
     with open(os.path.join(out_dir, "summary.md"), "w") as f:
         f.write(md)
     plots = plot_curves(spec, summary, out_dir)
@@ -835,6 +870,9 @@ def load_spec(path: str) -> dict:
             raise SystemExit(f"{path}: {m['name']} names teacher {m['teacher']!r} which is not a model")
     for d in spec["datasets"]:
         F.official_spec(d)
+    for pr in spec.get("pairs", []):  # [A, B]: paired B - A at 100 % (chest X-ray datasets, design 7.2 / 8.4)
+        if len(pr) != 2 or not all(x in names for x in pr) or pr[0] == pr[1]:
+            raise SystemExit(f"{path}: pair {pr!r} must name two different models of the spec")
     if spec.get("selection", "full-val") not in SELECTIONS:
         raise SystemExit(f"{path}: selection must be one of {SELECTIONS}, got {spec.get('selection')!r}")
     return spec

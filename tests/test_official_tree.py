@@ -117,3 +117,10 @@ def test_extractor_guard_refuses_a_cxr_output_outside_the_store(store, tmp_path,
 def test_results_defaults_map_into_the_store(store):
     assert OT.out_dir("chexpert", "results/matrix") == os.path.join(store, "results", "matrix")
     assert OT.out_dir("m_eurosat", "results/matrix") == "results/matrix"
+
+
+def test_store_guard_leaves_non_registry_datasets_alone(store, tmp_path):
+    """Regression (code review 2026-12-01): tasks/extraction.py also serves resisc45 / eurosat / spair,
+    which are in neither registry; the store guard must pass them, not raise."""
+    for ds in ("resisc45", "eurosat", "spair", "m_eurosat"):
+        OT.require_store(ds, str(tmp_path / "anywhere"))

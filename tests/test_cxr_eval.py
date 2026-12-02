@@ -10,6 +10,7 @@ import sys
 
 import numpy as np
 import pytest
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for p in (ROOT, os.path.join(ROOT, "src")):
@@ -113,6 +114,11 @@ def test_probe_gates_pass_on_a_sound_instrument_and_can_fail(monkeypatch):
     # features without signal: the real probe cannot beat the shuffled-label null, the positive gate fails
     flat = {s: (rng.normal(size=X.shape), y, p) for s, (X, y, p) in data.items()}
     assert not G.run_gates("chestxray14", flat)
+    # a "shuffle" that leaves the labels in place = leakage: the null reads far above 0.55 and fails
+    monkeypatch.setattr(
+        G.np.random, "default_rng", lambda seed: SimpleNamespace(permutation=lambda m: np.arange(m))
+    )
+    assert not G.run_gates("chestxray14", data)
 
 
 # ----------------------------------------------------------------------------- matrix
@@ -165,6 +171,13 @@ def test_matrix_scores_cxr_cells_by_auroc_in_the_store_and_leaves_geobench_alone
     )  # clean beats noisy
     md = M.tables_markdown(spec, summ, missing)
     assert "mean per-label AUROC" in md and "patient-level bootstrap" in md
+    pairs = M.summarize_pairs({**spec, "pairs": [["T", "A"]]}, cells)  # A - T, same images, patient unit
+    assert (
+        len(pairs) == 1
+        and pairs[0]["delta"] > 0
+        and pairs[0]["ci_lo"] > 0
+        and pairs[0]["dataset"] == "chestxray14"
+    )
     # GEO-Bench: no new key in the cell identity (finished cells stay current)
     geo = M.cell_config(
         {"name": "x", "kind": "dino", "features": "f_{split}"}, "m_bigearthnet", 1.0, 0, (1.0,)
@@ -226,3 +239,10 @@ def test_block_sweep_selects_on_val_auroc_and_opens_one_cell(store, tmp_path, mo
     np.savez(tmp_path / "b33m.npz", **dq)
     with pytest.raises(SystemExit, match="not one sweep"):
         sweep.load_blocks([p, str(tmp_path / "b33m.npz")], "chestxray14")
+
+
+def test_gates_and_curve_use_the_matrix_c_grid():
+    from eval import cxr_curve as CC
+
+    spec = json.load(open(os.path.join(ROOT, "eval", "matrix_specs", "phase13_cxr.json")))
+    assert list(S.C_GRID) == spec["c_grid"] and G.GATE_C_GRID == S.C_GRID and CC.C_GRID == S.C_GRID

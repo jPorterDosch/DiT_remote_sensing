@@ -37,9 +37,8 @@ if __package__ in (None, ""):
 from eval import features as F  # noqa: E402
 from eval import protocols as P  # noqa: E402
 
-# The matrix's C grid for these datasets (eval/matrix_specs/phase13_cxr.json "c_grid", = phase2.json;
-# tests check the two agree)
-C_GRID = (1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0)
+from eval.cxr_stats import C_GRID  # noqa: E402  (the matrix's grid, one definition)
+
 NULL_TOL = 0.05
 
 
@@ -155,9 +154,10 @@ def main(argv=None) -> int:
         f"|x - 0.5| <= {NULL_TOL} {'PASS' if null_ok else 'FAIL'}"
     )
     for v, cv in curve.items():
-        peak = max(cv, key=lambda c: c["auroc_mean"])
+        # the peak STEP is chosen on the select half and its AUROC read on the read half (rule 1)
+        peak = max(cv, key=lambda c: c["select_auroc"])
         print(
-            f"{v}: peak step {peak['step']} ({peak['auroc_mean']:.4f}); "
+            f"{v}: peak step {peak['step']} (chosen on the select half; read half {peak['auroc_mean']:.4f}); "
             f"last step {cv[-1]['step']} ({cv[-1]['auroc_mean']:.4f})"
         )
     print("a monitor, not a result row (design 8.2)")

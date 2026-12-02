@@ -68,7 +68,8 @@ print(c['align']['arm'], int(c['lora_rank']), float(c['lora_alpha']), c['dataset
 RUN="$(basename "$RUN_DIR")"
 TRAIN_N="${TRAIN_N:-2000}"; VAL_SUB=(); TAG=""
 if [ "${SMOKE:-0}" = 1 ]; then TRAIN_N=400; VAL_SUB=(--subset-size 400); TAG="_smoke"; fi
-BASE="$(python3 -m eval.official_tree out "$DATASET" "models/cxr14_curve$TAG/$RUN")"
+# the request is in the directory name (t grid, train-subset size): a changed TS / TRAIN_N never reuses caches
+BASE="$(python3 -m eval.official_tree out "$DATASET" "models/cxr14_curve$TAG/$RUN/t${TS}_n${TRAIN_N}")"
 python3 -I experiments/isaac/cxr/quota_guard.py --min-free-gb 50
 DATA="$(python3 -c "from eval.features import official_spec; print(official_spec('chestxray14')['root'])")"
 python3 -m eval.official_tree verify "$DATASET" "$DATA"  # the tree == its manifest

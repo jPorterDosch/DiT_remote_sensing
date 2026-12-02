@@ -651,7 +651,7 @@ def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metri
                 n_warn = _n_not_converged(clf, wl)
                 if select == "auroc":
                     val = auroc_per_label(yva, clf.predict_proba(V))["auroc_mean"]
-                    test_preds[(name, Cv)] = clf.predict_proba(T).astype(np.float32)
+                    test_preds[(name, Cv)] = clf.predict_proba(T).astype(np.float64)  # no float32 ties
                 else:
                     val = metric(per_image(yva, clf.predict(V)))
                     test_preds[(name, Cv)] = clf.predict(T)

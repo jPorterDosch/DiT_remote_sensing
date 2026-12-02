@@ -21,6 +21,10 @@ import numpy as np
 from eval import features as F
 
 N_BOOT = 10_000
+# The C grid of the chest X-ray matrix (eval/matrix_specs/phase13_cxr.json "c_grid", = phase2.json); the
+# quality curve and the probe-instrument gates fit on it too, so the controls run at the operating point
+# of the numbers they vouch for (rule 3a). tests check it equals the spec.
+C_GRID = (1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0)
 IMAGE_UNIT = {"vindr_cxr_kaggle"}  # no patient identifier shipped (design 8.4)
 UNIT_NOTE = {
     "chestxray14": "patient-level bootstrap",
