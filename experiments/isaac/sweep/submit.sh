@@ -12,7 +12,7 @@
 set -euo pipefail
 DATASET="${1:?usage: submit.sh <eval/features.OFFICIAL key>}"
 _dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-while [ "$_dir" != "/" ] && [ ! -d "$_dir/.git" ]; do _dir="$(dirname "$_dir")"; done
+while [ "$_dir" != "/" ] && [ ! -e "$_dir/.git" ]; do _dir="$(dirname "$_dir")"; done  # -e: worktrees (.git is a file)
 cd "$_dir"
 
 HOURS=$(python3 - "$DATASET" <<'PY'

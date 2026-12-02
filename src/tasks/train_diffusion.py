@@ -2660,5 +2660,6 @@ def _align_ckpt_fields(cfg, align: AL.AlignState | None, global_step: int) -> di
             "global_step": global_step,
             "projector_state_dict": align.projector.state_dict(),
             "git10m": cfg.git10m.identity(),
+            **({"cxr14": cfg.cxr14.identity()} if cfg.dataset.name == "cxr14" else {}),
         }
     }

@@ -9,9 +9,9 @@ GEO-Bench tasks (eval.features.OFFICIAL) through export_geobench (the line the s
 before), chest X-ray datasets (OFFICIAL_CXR) through export_cxr's own manifest check, with its
 count-only messages for the restricted keys.
 
-`out` prints the directory a script writes features to. A GEO-Bench task keeps the script's
-default unchanged. A chest X-ray dataset writes under the mode-700 CXR store instead
-(<store>/feats/<default without a leading models/>): CheXpert and VinDr-CXR features are
+`out` prints the directory a script writes features or results to. A GEO-Bench task keeps the
+script's default unchanged. A chest X-ray dataset writes under the mode-700 CXR store instead
+(<store>/feats/<default without a leading models/>, or <store>/results/... for a results/ default): CheXpert and VinDr-CXR features are
 derived from patient data under data-use agreements and stay with the images (design 6.4,
 the MedSigLIP extractor does the same); ChestX-ray14 goes there too so the rows share one root.
 A chest X-ray output outside the store, or a store that is not mode 700, is refused, so a
@@ -84,11 +84,14 @@ def out_dir(dataset: str, default: str) -> str:
         return default
     store = cxr_store()
     _check_store(store)
-    rel = default[len("models/") :] if default.startswith("models/") else default
-    if os.path.isabs(rel):  # an explicit override: allowed only inside the store
-        path = rel
-    else:
-        path = os.path.join(store, "feats", rel)
+    if os.path.isabs(default):  # an explicit override: allowed only inside the store
+        path = default
+    elif default.startswith("results/"):  # probe / matrix results: <store>/results/...
+        path = os.path.join(store, default)
+    else:  # feature caches: <store>/feats/<default without models/>
+        path = os.path.join(
+            store, "feats", default[len("models/") :] if default.startswith("models/") else default
+        )
     real = os.path.realpath(path)
     if os.path.commonpath([real, store]) != store:
         raise SystemExit(f"{dataset}: output {path} is outside the CXR store {store} -- refusing")

@@ -53,7 +53,8 @@ HEAD="${HEAD:-lr}"
 case "$HEAD" in lr) DEF_ARM=flux-oneshot-ens8-mb ;; tsweight) DEF_ARM=flux-oneshot-ens8-mb-tsw ;;
     *) echo "FATAL: HEAD=$HEAD (lr|tsweight)" >&2; exit 1 ;; esac
 ARM="${ARM:-$DEF_ARM}"
-OUT_DIR="${OUT_DIR:-results/eval/sweep_mb}"
+# chest X-ray: results and caches in the mode-700 CXR store (eval/official_tree.py; GEO-Bench unchanged)
+OUT_DIR="$(python3 -m eval.official_tree out "$DATASET" "${OUT_DIR:-results/eval/sweep_mb}")"
 # C grid: the WIDE grid by default (protocols.C_GRID_WIDE, 1e-6..1; 2026-10-07). WIDE_C=0 runs
 # the legacy 3-C grid. Passed as a flag, not a comma list: commas would split sbatch --export.
 C_ARGS=(--c-grid wide)  # protocols.C_GRID_WIDE
@@ -65,7 +66,7 @@ read -r -a BLOCK_LIST <<<"${BLOCKS//-/ }"
 # in the file name (tasks/extraction.py: ..._oneshot_g1.0_lora-<tag>_k<blocks>.npz), same layout
 # (N, 9 t, 14 k, 3072), so the block slice, the gate and select are unchanged. Give ARM and OUT_DIR
 # of its own so the frozen sweep's results are never mixed with it.
-CACHE_DIR="${CACHE_DIR:-models/${DATASET}_multiblock_ens8}"
+CACHE_DIR="$(python3 -m eval.official_tree out "$DATASET" "${CACHE_DIR:-models/${DATASET}_multiblock_ens8}")"
 LORA_TAG="${LORA_TAG:-}"
 FEATS_DEFAULT="$CACHE_DIR/*/multistep_{split}_feats_oneshot_g1.0${LORA_TAG:+_lora-$LORA_TAG}_k${BLOCKS}.npz"
 FEATS="${FEATS:-$FEATS_DEFAULT}"  # ({split} cannot sit inside ${FEATS:-...}: its } ends the expansion)

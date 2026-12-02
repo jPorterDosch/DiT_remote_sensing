@@ -95,6 +95,10 @@ if os.environ.get("ACCEPT_THREAD_SHARE") == "1":  # keep the 13 pre-2026-10-15 b
 print(models[i // len(datasets)], datasets[i % len(datasets)], extra)
 EOF
 )
+# chest X-ray cells hold per-image labels / probabilities / file names: the mode-700 CXR store
+# (eval/official_tree.py; GEO-Bench keeps OUT unchanged)
+OUT="$(python3 -m eval.official_tree out "$DATASET" "$OUT")"
+mkdir -p "$(dirname "$OUT")"  # the tee'd log sits beside OUT; a fresh store has no results/ yet
 echo "task $SLURM_ARRAY_TASK_ID: model=$MODEL dataset=$DATASET part=$PART extra='$EXTRA' spec=$SPEC out=$OUT host=$(hostname) $(date -Is)"
 # A row that the spec lists under "requires_gate" is scored only after its control gate passed on
 # the feature files that are on disk NOW (dino_probe.sbatch writes the marker; a row the spec does

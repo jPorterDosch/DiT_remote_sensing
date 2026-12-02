@@ -141,6 +141,7 @@ class GenEvalTask:
             "reference": {
                 "dataset": cfg.dataset.name,
                 "git10m": cfg.git10m.identity() if cfg.dataset.name == "git10m" else None,
+                **({"cxr14": cfg.cxr14.identity()} if cfg.dataset.name == "cxr14" else {}),
                 "n": int(ref.shape[0]),
             },  # fmt: skip
             "fid_subsets": a.fid_subsets,

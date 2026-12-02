@@ -49,6 +49,13 @@
 #            val holdout, which has 656 rows under the default VAL_INDEX -- FID_N must not exceed
 #            it; eval/gen_metrics.py; ~fid_n x 28 sampler steps), FID_STEP0=1 on ONE arm scores the
 #            pretrained model too (identical in every arm)
+#   CORPUS   git10m (default, everything above) | cxr14: the ChestX-ray14 corpus (datasets/cxr14_train.py,
+#            design docs/superpowers/specs/2026-11-14-cxr-domain-design.md 8.1). cxr14 differences:
+#            ALIGN_TARGET is REQUIRED (no default teacher on the chest X-ray path; e.g.
+#            medsiglip:448@<revision> or dinov3_vit7b16_web) and checked against meta.json after the run;
+#            INDEX defaults to $CXR/index_v2.npz (patient-wise: retained trains, validation = val + FID
+#            reference); no flip (HFLIP must stay unset); SMOKE = the full index with --max-samples 32;
+#            run dirs under models/cxr14[_smoke|_size]; success line CXR14_TRAIN_OK.
 #   RESUME=<run dir>/ckpt.pt continues an interrupted full run (same settings; run.py refuses an
 #            existing run dir otherwise). EXTRA="..." appends run.py flags.
 #   EXTRA="--align.virtual-steps '<run dir>/checkpoints/lora_snap_step*.pt'" with the SAME exports as the
@@ -105,6 +112,22 @@ set -euo pipefail
 
 ARM="${ARM:?set ARM=fm|naive|proj via --export}"
 case "$ARM" in fm|naive|proj|sem) ;; *) echo "bad ARM=$ARM" >&2; exit 1 ;; esac
+CORPUS="${CORPUS:-git10m}"
+case "$CORPUS" in git10m|cxr14) ;; *) echo "FATAL: CORPUS=$CORPUS (git10m | cxr14)" >&2; exit 1 ;; esac
+if [ "$CORPUS" = cxr14 ]; then
+    CXR="$STORE/datasets/cxr/chestxray14"
+    ARROW="$CXR/arrow"
+    INDEX="${INDEX:-$CXR/index_v2.npz}"
+    MANIFEST="${MANIFEST:-$CXR/manifest_v2}"
+    : "${ALIGN_TARGET:?FATAL: CORPUS=cxr14 needs ALIGN_TARGET (no default teacher on the chest X-ray path)}"
+    [ -z "${HFLIP:-}" ] || { echo "FATAL: CORPUS=cxr14 has no flip (heart side); unset HFLIP" >&2; exit 1; }
+    [ -z "${VAL_INDEX:-}" ] || { echo "FATAL: CORPUS=cxr14: the val set is the index's validation bucket; unset VAL_INDEX" >&2; exit 1; }
+    [ -f "$INDEX" ] || { echo "FATAL: $INDEX missing (experiments/isaac/cxr/build_index.sbatch)" >&2; exit 1; }
+    PYTHONPATH="$PROJECT_ROOT/src:$PROJECT_ROOT" python3 -m datasets.cxr14 check --arrow-dir "$ARROW" --manifest-dir "$MANIFEST" --index "$INDEX" \
+        | tail -1 | grep -q CXR14_CHECK_OK || { echo "FATAL: cxr14 index / manifest / shard check failed" >&2; exit 1; }
+    CORPUS_ARGS=(--dataset.name cxr14 --dataset.path "$ARROW" --cxr14.index "$INDEX" --cxr14.manifest-dir "$MANIFEST")
+    SAVE_BASE="$PROJECT_ROOT/models/cxr14"
+else
 ARROW="$STORE/git10m/arrow"
 if [ "${SMOKE:-0}" = 1 ]; then
     INDEX="$STORE/git10m/index_smoke_s0_unique.npz"  # always the smoke index: a leftover INDEX in a --export=ALL shell would smoke on 9.4 M rows
@@ -122,10 +145,13 @@ PYTHONPATH="$PROJECT_ROOT/src" python3 -m datasets.git10m check --arrow-dir "$AR
     || { echo "FATAL: index / shard check failed" >&2; exit 1; }
 
 HFLIP_FLAG=(--git10m.hflip); [ "${HFLIP:-1}" = 1 ] || HFLIP_FLAG=(--git10m.no-hflip)
+CORPUS_ARGS=(--dataset.name git10m --dataset.path "$ARROW"
+             --git10m.index "$INDEX" --git10m.val-index "$VAL_INDEX" "${HFLIP_FLAG[@]}")
+SAVE_BASE="$PROJECT_ROOT/models/git10m"
+fi
 CD_FLAG=--cd; [ "${CD:-1}" = 1 ] || CD_FLAG=--no-cd
 ARGS=(--task finetune-diffusion --model.name flux --model.ensemble-size 1
-      --dataset.name git10m --dataset.path "$ARROW"
-      --git10m.index "$INDEX" --git10m.val-index "$VAL_INDEX" "${HFLIP_FLAG[@]}"
+      "${CORPUS_ARGS[@]}"
       --align.arm "$ARM" --align.target "${ALIGN_TARGET:-dinov3_vit7b16_sat}" --align.weight "${ALIGN_WEIGHT:-0.5}"
       --align.proj-scope block --align.meas-t 100 260 420 580 740 900 --align.feat "${ALIGN_FEAT:-ditf}"
       --align.t-weights ${T_WEIGHTS:-1 1 1 1 1 1 1 0.5 0.5}
@@ -140,13 +166,13 @@ if [ "${SMOKE:-0}" = 1 ]; then
            --batch-size "${BATCH_SIZE:-2}" --gradient-accumulation-steps "${GRAD_ACCUM:-2}" --align.meas-batches 2 --log-val-steps 2
            --align.gen-n 2 --align.gen-steps 4 --align.ckpt-every 2 --align.fid-n 8 --align.fid-step0 --align.fid-subsets 5
            --align.snapshot-every 2 --align.keep-ckpt-every 2 --align.feat-stats
-           --git10m.holdout-every 100
-           --save-dir "$PROJECT_ROOT/models/git10m_smoke")
+           --save-dir "${SAVE_BASE}_smoke")
+    [ "$CORPUS" = git10m ] && ARGS+=(--git10m.holdout-every 100)
 elif [ "${SIZE:-0}" = 1 ]; then
     ARGS+=(--max-train-steps 30 --warmup-steps 5 --align.proj-warmup-steps 10
            --batch-size "${BATCH_SIZE:?}" --gradient-accumulation-steps "${GRAD_ACCUM:-1}"
            --align.meas-batches 2 --log-val-steps 30 --align.no-gen
-           --save-dir "$PROJECT_ROOT/models/git10m_size")
+           --save-dir "${SAVE_BASE}_size")
 else
     ARGS+=(--max-train-steps "${TRAIN_STEPS:?}" --warmup-steps "${WARMUP_STEPS:-100}"
            --align.proj-warmup-steps "${PROJ_WARMUP:-100}"
@@ -155,7 +181,7 @@ else
            --align.ckpt-every "${CKPT_EVERY:?}" --align.gen-n 4 --align.gen-steps 28
            --align.snapshot-every "${SNAPSHOT_EVERY:-2000}" --align.keep-ckpt-every "${KEEP_CKPT_EVERY:-5000}" --align.feat-stats
            --align.fid-n "${FID_N:-600}"
-           --save-dir "$PROJECT_ROOT/models/git10m")
+           --save-dir "$SAVE_BASE")
     [ "${FID_STEP0:-0}" = 1 ] && ARGS+=(--align.fid-step0)
     [ -n "${RESUME:-}" ] && ARGS+=(--align.resume "$RESUME")
 fi
@@ -163,7 +189,7 @@ fi
 [ -n "${STOP_STEP:-}" ] && ARGS+=(--align.stop-step "$STOP_STEP")
 # shellcheck disable=SC2206
 EXTRA_ARGS=(${EXTRA:-})
-echo "arm=$ARM stop_step=${STOP_STEP:-0} index=$INDEX smoke=${SMOKE:-0} size=${SIZE:-0} shuffle=${TARGET_SHUFFLE:-0} cd=${CD:-1} k=${K:-28} rank=${RANK:-4} alpha=${LORA_ALPHA:-16.0} weight=${ALIGN_WEIGHT:-0.5} batch=${BATCH_SIZE:-2}x${GRAD_ACCUM:-2} wandb=$WANDB_MODE args: ${ARGS[*]} ${EXTRA_ARGS[*]:-}"
+echo "corpus=$CORPUS arm=$ARM stop_step=${STOP_STEP:-0} index=$INDEX smoke=${SMOKE:-0} size=${SIZE:-0} shuffle=${TARGET_SHUFFLE:-0} cd=${CD:-1} k=${K:-28} rank=${RANK:-4} alpha=${LORA_ALPHA:-16.0} weight=${ALIGN_WEIGHT:-0.5} batch=${BATCH_SIZE:-2}x${GRAD_ACCUM:-2} wandb=$WANDB_MODE args: ${ARGS[*]} ${EXTRA_ARGS[*]:-}"
 python3 "$PROJECT_ROOT/run.py" "${ARGS[@]}" "${EXTRA_ARGS[@]}"
 
 # Every full alignment run ends with its backbone / projector split (AlignConfig.split_eval, user
@@ -186,4 +212,31 @@ if [ "${SMOKE:-0}" != 1 ] && [ "${SIZE:-0}" != 1 ] && [ "${SPLIT_EVAL:-1}" = 1 ]
     echo "split-eval: $ck"
     python3 "$PROJECT_ROOT/run.py" "${SARGS[@]}" "${EXTRA_ARGS[@]}" --align.split-eval "$ck"
 fi
-echo "GIT10M_TRAIN_OK"
+if [ "$CORPUS" = cxr14 ]; then
+    # Design 8.1: the run must have aligned to the teacher it was launched with (no silent default).
+    LOG="$PROJECT_ROOT/logs/${SLURM_JOB_NAME}-${SLURM_JOB_ID}.out"
+    run_dir="$(grep -E '^\[align\] done: .* -> ' "$LOG" | tail -1 | sed 's/.* -> //')"
+    [ -n "$run_dir" ] && [ -f "$run_dir/meta.json" ] || { echo "FATAL: no finished run dir / meta.json in $LOG" >&2; exit 1; }
+    python3 - "$run_dir/meta.json" "$ALIGN_TARGET" <<'PY'
+import json, sys
+m, want = json.load(open(sys.argv[1])), sys.argv[2]
+cfg = m["cfg"]
+got, ds = cfg["align"]["target"], cfg["dataset"]["name"]
+if got != want or ds != "cxr14":
+    sys.exit(f"FATAL: meta.json says dataset {ds!r} target {got!r}, launched with cxr14 / {want!r}")
+# design 9.3: the teacher that actually ran (align.target = AlignTarget.describe()): name, revision, input size
+t = m["align"]["target"]
+if want.startswith("medsiglip:"):
+    side, _, rev = want.split(":", 1)[1].partition("@")
+    bad = {k: (t.get(k), v) for k, v in (("model_id", "google/medsiglip-448"), ("revision", rev), ("side", int(side)))
+           if t.get(k) != v}
+else:  # a DINO preset
+    bad = {"preset": (t.get("preset"), want)} if t.get("preset") != want else {}
+if bad:
+    sys.exit(f"FATAL: teacher that ran differs from ALIGN_TARGET: {bad}")
+print(f"teacher check: config target {got!r} and the loaded teacher {t.get('name')!r} match ALIGN_TARGET: PASS")
+PY
+    echo "CXR14_TRAIN_OK $run_dir"
+else
+    echo "GIT10M_TRAIN_OK"
+fi

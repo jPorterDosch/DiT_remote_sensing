@@ -112,3 +112,8 @@ def test_extractor_guard_refuses_a_cxr_output_outside_the_store(store, tmp_path,
     assert capsys.readouterr().out.split() == ["cxr", "geobench"]
     with pytest.raises(SystemExit):
         OT.main(["kind", "not_a_dataset"])  # an unknown key fails; the scripts' set -e stops there
+
+
+def test_results_defaults_map_into_the_store(store):
+    assert OT.out_dir("chexpert", "results/matrix") == os.path.join(store, "results", "matrix")
+    assert OT.out_dir("m_eurosat", "results/matrix") == "results/matrix"

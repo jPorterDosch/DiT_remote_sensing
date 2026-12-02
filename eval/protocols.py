@@ -474,11 +474,13 @@ def official_fit_eval(Xtr, ytr, Xev, Cv, with_proba: bool = False):
     return clf.predict(Xev), _n_not_converged(clf, wl)
 
 
-def auroc_per_label(y, proba) -> dict:
+def auroc_per_label(y, proba, ytr=None) -> dict:
     """Mean per-label ROC AUC of multi-hot labels (chest X-ray design 8.4), stored NEXT TO micro-F1:
     roc_auc_score of each label's test column against its predicted probability. A label whose test
     column holds one class only has no AUROC; it is skipped and the number of scored labels is
-    recorded, so a mean over fewer labels is visible."""
+    recorded, so a mean over fewer labels is visible. With `ytr` (the probe-training labels) the
+    number of DEGENERATE labels is recorded too: a label with no positive (or no negative) in the
+    training draw gets a constant score, so AUROC 0.5, and stays in the mean (design 8.4)."""
     from sklearn.metrics import roc_auc_score
 
     y, proba = np.asarray(y), np.asarray(proba)
@@ -491,11 +493,27 @@ def auroc_per_label(y, proba) -> dict:
         for j in range(y.shape[1])
     ]
     scored = [a for a in per if a is not None]
-    return {
+    out = {
         "auroc_mean": float(np.mean(scored)) if scored else float("nan"),
         "auroc_per_label": per,
         "auroc_n_labels": len(scored),
     }
+    if ytr is not None:
+        t = np.asarray(ytr)
+        out["auroc_n_degenerate"] = int(((t.sum(0) == 0) | (t.sum(0) == len(t))).sum())
+    return out
+
+
+SELECT_METRICS = ("metric", "auroc")  # metric(): top-1 / micro-F1; auroc: mean per-label AUROC (chest X-ray)
+
+
+def _val_score(A, y, V, yva, Cv, select: str):
+    """One (candidate, C) fit scored on val: (selection score, preds, n_warn, val micro-F1 or None)."""
+    if select == "auroc":
+        pred, n_warn, proba = official_fit_eval(A, y, V, Cv, with_proba=True)
+        return auroc_per_label(yva, proba)["auroc_mean"], pred, n_warn, metric(per_image(yva, pred))
+    pred, n_warn = official_fit_eval(A, y, V, Cv)
+    return metric(per_image(yva, pred)), pred, n_warn, None
 
 
 SHARE_MIN_BYTES = 64 << 20  # below this, joblib's own per-call dump is cheap
@@ -565,12 +583,17 @@ def _shared_for_workers(make_A, y):
                 pass
 
 
-def run_official(cands, ytr, yva, yte, c_grid=C_GRID):
+def run_official(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metric", return_proba: bool = False):
     """Worker pool sized to memory first (budget_ovr_jobs). Select (candidate x C) on val by metric() (the "val_acc" key holds micro-F1 for
     multi-hot labels), then ONE test evaluation. Source: the selection loop
     shared by m_eurosat_probe.main and dinov2_m_eurosat.main (first max wins, candidate
     order then C order). cands: {name: (Xtr, Xva, Xte)} in selection order.
-    Returns (test per_image vector, test preds, selected dict, val table rows)."""
+    Returns (test per_image vector, test preds, selected dict, val table rows).
+    select="auroc" (multi-hot labels only; the chest X-ray datasets, design 8.4): the val score that
+    selects is the mean per-label AUROC ("val_acc" then holds it; "val_micro_f1" beside it).
+    return_proba: a 5th item, the multi-label test probabilities (None for single-label)."""
+    if select not in SELECT_METRICS or (select == "auroc" and np.asarray(ytr).ndim != 2):
+        raise ValueError(f"select={select!r}: one of {SELECT_METRICS}; auroc needs multi-hot labels")
     budget_ovr_jobs(cands, ytr)
     best, table = None, []
     for name, (Atr, Ava, _) in cands.items():
@@ -578,9 +601,11 @@ def run_official(cands, ytr, yva, yte, c_grid=C_GRID):
         V = sc.transform(Ava)
         with _shared_for_workers(lambda: sc.transform(Atr), ytr) as A:
             for Cv in c_grid:
-                pred, n_warn = official_fit_eval(A, ytr, V, Cv)
-                acc = metric(per_image(yva, pred))
-                table.append({"candidate": name, "C": Cv, "val_acc": acc, "conv_warnings": n_warn})
+                acc, _, n_warn, vf1 = _val_score(A, ytr, V, yva, Cv, select)
+                row = {"candidate": name, "C": Cv, "val_acc": acc, "conv_warnings": n_warn}
+                if vf1 is not None:
+                    row["val_micro_f1"] = vf1
+                table.append(row)
                 if best is None or acc > best[0]:
                     best = (acc, name, Cv, n_warn)
             del A  # release the (deleted) memmap before the next candidate writes its own
@@ -595,17 +620,24 @@ def run_official(cands, ytr, yva, yte, c_grid=C_GRID):
     correct = per_image(yte, pred)
     sel = {"candidate": name, "C": Cv, "val_acc": val_acc, "sel_warn": sel_warn, "test_warn": n_warn}
     if multilabel:
-        sel.update(auroc_per_label(yte, out[2]))
+        sel.update(auroc_per_label(yte, out[2], ytr))
+        sel["select_metric"] = select
+    if return_proba:
+        return correct, pred, sel, table, (out[2] if multilabel else None)
     return correct, pred, sel, table
 
 
-def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID):
+def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metric"):
     """Worker pool sized to memory first (budget_ovr_jobs). Every (candidate x C) cell of the official protocol, for sweeps: val accuracy AND the
     test predictions, from ONE fit per cell. Same math as run_official (scaler fit on train
     per candidate, LR C, max_iter 3000); run_official refits the selected cell on the same
     train rows, which is deterministic, so its test vector equals this cell's (checked by
     the sweep gate on ISAAC). Test predictions are returned for SEALED storage only --
-    eval/sweep.py selects on val and opens exactly one of them."""
+    eval/sweep.py selects on val and opens exactly one of them.
+    select="auroc" (chest X-ray): "val_acc" is the mean per-label AUROC and each sealed test entry
+    holds the test PROBABILITIES (N, L) of the cell, from which the one opened cell's AUROC is read."""
+    if select not in SELECT_METRICS or (select == "auroc" and np.asarray(ytr).ndim != 2):
+        raise ValueError(f"select={select!r}: one of {SELECT_METRICS}; auroc needs multi-hot labels")
     budget_ovr_jobs(cands, ytr)
     rows, test_preds = [], {}
     for name, (Atr, Ava, Ate) in cands.items():
@@ -617,14 +649,12 @@ def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID):
                     warnings.simplefilter("always", ConvergenceWarning)
                     clf = official_lr(Cv, ytr).fit(A, ytr)
                 n_warn = _n_not_converged(clf, wl)
-                rows.append(
-                    {
-                        "candidate": name,
-                        "C": Cv,
-                        "val_acc": metric(per_image(yva, clf.predict(V))),
-                        "conv_warnings": n_warn,
-                    }
-                )
-                test_preds[(name, Cv)] = clf.predict(T)
+                if select == "auroc":
+                    val = auroc_per_label(yva, clf.predict_proba(V))["auroc_mean"]
+                    test_preds[(name, Cv)] = clf.predict_proba(T).astype(np.float32)
+                else:
+                    val = metric(per_image(yva, clf.predict(V)))
+                    test_preds[(name, Cv)] = clf.predict(T)
+                rows.append({"candidate": name, "C": Cv, "val_acc": val, "conv_warnings": n_warn})
             del A  # release the (deleted) memmap before the next candidate writes its own
     return rows, test_preds

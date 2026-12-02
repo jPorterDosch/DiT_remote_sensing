@@ -116,8 +116,18 @@ def run_block(args) -> str:
     # parsed ONCE: the recorded grid is the fitted grid
     c_grid = TSWEIGHT_GRID if head == "tsweight" else PR.parse_c_grid(args.c_grid)
     pins = {**F.flux_pins(args.dataset, F.parse_expect(args.expect)), "k": args.k}
-    if args.dataset not in F.OFFICIAL:
-        raise SystemExit(f"{args.dataset}: no OFFICIAL entry (count the shipped partition first, rule 16)")
+    F.official_spec(args.dataset)  # registered in OFFICIAL or OFFICIAL_CXR (rule 16), else SystemExit
+    # Chest X-ray (design 8.4): selected and scored by mean per-label AUROC; the sealed test entries hold
+    # probabilities; results hold per-image test labels and file names, so they stay in the CXR store.
+    select_metric = "auroc" if args.dataset in F.OFFICIAL_CXR else "metric"
+    if select_metric == "auroc":
+        if head == "tsweight":
+            raise SystemExit(
+                "--head tsweight selects on top-1 / micro-F1; chest X-ray selects on AUROC (lr head)"
+            )
+        from eval.official_tree import require_store
+
+        require_store(args.dataset, args.out_dir)
     files = {
         s: sorted(glob.glob(args.features.format(split=s))) for s in F.official_spec(args.dataset)["sizes"]
     }
@@ -171,7 +181,7 @@ def run_block(args) -> str:
         extra.pop("X3", None), extra.pop("slots", None)
         sel = None
         with threadpool_limits(limits=SWEEP_FIT_THREADS, user_api="blas"):  # see SWEEP_FIT_THREADS
-            rows, preds = P.official_all_cells(cands, ytr, yva, yte, c_grid=c_grid)
+            rows, preds = P.official_all_cells(cands, ytr, yva, yte, c_grid=c_grid, select=select_metric)
     for r in rows:
         warn = "" if r["conv_warnings"] == 0 else f"  [NOT CONVERGED x{r['conv_warnings']}]"
         print(f"  k={args.k} val {r['candidate']:>9} C={r['C']:<5} score={r['val_acc']:.4f}{warn}")
@@ -208,6 +218,7 @@ def run_block(args) -> str:
                 config=np.array(json.dumps(config, default=str)),
                 compute=np.array(json.dumps(block_compute(head, np.asarray(ytr).ndim == 2, sel))),
                 smoke=np.array(bool(sizes)),
+                select_metric=np.array(select_metric),
                 **{_sealed_key(c, Cv): pr for (c, Cv), pr in preds.items()},
             )
             verify_block(tmp, expect_c_grid=c_grid, expect_head=head)
@@ -321,6 +332,18 @@ def control_skill(best: float, chance: float) -> float:
     return (best - chance) / (1.0 - chance) if chance < 1.0 else 0.0
 
 
+def select_metric_of(d) -> str:
+    """ "auroc" for chest X-ray blocks (sealed probabilities), "metric" otherwise (and for every block
+    written before the field existed)."""
+    return str(d["select_metric"]) if "select_metric" in d.files else "metric"
+
+
+def chance_of(labels: np.ndarray, select_metric: str) -> float:
+    """The control's chance level: the best constant predictor (protocols.trivial_baseline) for
+    top-1 / micro-F1; 0.5 for mean per-label AUROC (a constant score has AUROC 0.5)."""
+    return 0.5 if select_metric == "auroc" else P.trivial_baseline(labels)
+
+
 def _val_labels_sorted(path: str) -> np.ndarray:
     raw = np.load(path)  # labels only: no feature read needed for the control
     return raw["labels"][np.argsort(raw["subset_indices"])]
@@ -397,8 +420,9 @@ def gate(
         res = glob.glob(f"{out_dir}/sweep-block_{dataset}_{arm}-k{k}_*.npz")
         check("one block result", len(res) == 1, res)
         if len(res) == 1:
-            best = max(r["val_acc"] for r in json.loads(str(np.load(res[0], allow_pickle=True)["val_table"])))
-            chance = P.trivial_baseline(y)
+            blk = np.load(res[0], allow_pickle=True)
+            best = max(r["val_acc"] for r in json.loads(str(blk["val_table"])))
+            chance = chance_of(y, select_metric_of(blk))
             skill = control_skill(best, chance)
             check(f"positive control: skill over best constant predictor >= {CONTROL_MIN_SKILL}",
                   skill >= CONTROL_MIN_SKILL, f"({best:.4f} vs {chance:.4f}: skill {skill:.3f})")  # fmt: skip
@@ -498,7 +522,7 @@ def select_control(blocks: dict, best: dict) -> dict:
             raise SystemExit(f"select control: val cache {path} holds different labels than the other "
                              "blocks' -- not one sweep")  # fmt: skip
         labels = y
-    chance = P.trivial_baseline(labels)
+    chance = chance_of(labels, select_metric_of(next(iter(blocks.values()))))
     skill = control_skill(best["val_acc"], chance)
     ok = skill >= CONTROL_MIN_SKILL
     print(f"  {'PASS' if ok else 'FAIL'}  positive control: selected val {best['val_acc']:.4f} vs best constant "
@@ -527,6 +551,7 @@ def load_blocks(paths: list[str], dataset: str):
             [float(c) for c in d["C_grid"]],  # blocks run with different C grids are not one sweep
             head_of(d),  # an lr block and a tsweight block are different protocols
             fusion_grid_of(d),  # tsweight blocks on different hyperparameter grids are not one sweep
+            select_metric_of(d),  # AUROC (probability) blocks and metric (prediction) blocks never mix
         )
         if ref is None:
             ref = ident
@@ -760,9 +785,13 @@ def run_select(args) -> str:
     paths = sorted({p for pat in args.blocks for p in glob.glob(pat)})
     if not paths:
         raise SystemExit(f"no block results match {args.blocks}")
-    blocks, block_paths, (test_paths, test_labels, cands, _, c_grid, _head, _fgrid) = load_blocks(
+    blocks, block_paths, (test_paths, test_labels, cands, _, c_grid, _head, _fgrid, sel_metric) = load_blocks(
         paths, args.dataset
     )
+    if sel_metric == "auroc":
+        from eval.official_tree import require_store
+
+        require_store(args.dataset, args.out_dir)
     smoke = any(bool(d["smoke"]) for d in blocks.values())
     # Rule 8: the fits' operating point (BLAS threads / torch device) per block, recorded in the
     # selection and flagged when the sweep mixes them (blocks before 2026-10-16 carry no stamp).
@@ -799,11 +828,26 @@ def run_select(args) -> str:
     else:
         control = select_control(blocks, best)
     sealed = SealedTests(blocks)
-    pred = sealed.open(best["k"], best["candidate"], best["C"])
+    opened = sealed.open(best["k"], best["candidate"], best["C"])
     yte = np.asarray(test_labels)
-    correct = P.per_image(yte, pred)
-    score, line, extra_metrics = PR.report_test(args.dataset, yte, pred, correct)
-    metric = "micro-F1" if yte.ndim == 2 else "top-1"
+    proba = None
+    if sel_metric == "auroc":  # chest X-ray: the opened cell holds test probabilities
+        proba = opened
+        pred = (proba > 0.5).astype(np.int64)  # = MultiLabelLR.predict, so micro-F1 is unchanged
+        correct = P.per_image(yte, pred)
+        a = P.auroc_per_label(yte, proba)
+        score, metric = a["auroc_mean"], "mean per-label AUROC"
+        extra_metrics = {
+            "auroc_mean": score,
+            "auroc_n_labels": a["auroc_n_labels"],
+            "micro_f1": P.metric(correct),
+        }
+        line = f"AUROC {score:.4f} ({a['auroc_n_labels']} labels)  micro_f1={P.metric(correct):.4f}"
+    else:
+        pred = opened
+        correct = P.per_image(yte, pred)
+        score, line, extra_metrics = PR.report_test(args.dataset, yte, pred, correct)
+        metric = "micro-F1" if yte.ndim == 2 else "top-1"
     print(f"TEST (reported once): {line}")
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -834,6 +878,8 @@ def run_select(args) -> str:
         info=np.array(json.dumps(info, default=str)),
         val_grid=np.array(json.dumps(grid)),
         smoke=np.array(smoke),
+        select_metric=np.array(sel_metric),
+        **({"proba__test": proba} if proba is not None else {}),
     )
     png = out.replace(".npz", ".png")
     plot(grid, best, cands, _title(args.dataset, args.arm, len(grid)), png, metric, score)

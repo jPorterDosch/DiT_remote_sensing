@@ -1,0 +1,101 @@
+{
+  "_comment": [
+    "Phase 13 (2026-11-30): chest X-ray probe matrix (design docs/superpowers/specs/2026-11-14-cxr-domain-design.md 8.3 / 8.4).",
+    "Selection and score: mean per-label AUROC on val, one test evaluation (eval.matrix: select_metric auroc for OFFICIAL_CXR",
+    "datasets; micro-F1 kept beside it); intervals: patient-level bootstrap (image-level for VinDr-CXR, no patient ids).",
+    "Fractions / seeds / c_grid = phase2.json. Datasets in the design's order of work (ChestX-ray14 first).",
+    "Cells must be written under the mode-700 CXR store: experiments/isaac/eval/matrix.sbatch maps OUT there itself; a",
+    "direct `python -m eval.matrix run` needs --out-dir <store>/results/matrix (it refuses anything else).",
+    "Paths: MedSigLIP = experiments/isaac/cxr/extract_medsiglip.sbatch output (revision 9cea28a1a119); DINOv3-web =",
+    "geobench/dino.sbatch with EXTRACT_DATASETS (eval.official_tree out -> <store>/feats/dino_feats); frozen FLUX =",
+    "sweep/multiblock.sbatch DATASET=<d> BLOCKS=28-56 (<store>/feats/<d>_multiblock_ens8); arms = git10m/extract_ckpt.sbatch",
+    "EXTRACT_DATASETS=... BLOCKS=28-56 (<store>/feats/git10m_eval/<run>/<d>).",
+    "FILL BEFORE SCORING THE ARMS: each <RUN_...> is the run-dir basename of that arm's cxr14 training run (CXR14_TRAIN_OK",
+    "line of its log). A row whose files do not exist is reported MISSING, never scored.",
+    "Teachers: MedSigLIP arms are compared with medsiglip-224up (the view the student was taught from, design 7.2); the",
+    "web-teacher arm with dinov3-web."
+  ],
+  "fractions": [0.01, 0.05, 0.1, 0.25, 1.0],
+  "seeds": [0, 1, 2],
+  "c_grid": [1e-06, 1e-05, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0],
+  "datasets": ["chestxray14", "chexpert", "vindr_cxr_kaggle"],
+  "models": [
+    {
+      "name": "medsiglip-224up",
+      "kind": "dino",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/eval_feats/medsiglip448-9cea28a1a119_224up_{dataset}_{split}.npz",
+      "view": null,
+      "teacher": null
+    },
+    {
+      "name": "medsiglip-448",
+      "kind": "dino",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/eval_feats/medsiglip448-9cea28a1a119_448_{dataset}_{split}.npz",
+      "view": null,
+      "teacher": null
+    },
+    {
+      "name": "dinov3-web",
+      "kind": "dino",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/dino_feats/dinov3_vit7b16_web_{dataset}_{split}.npz",
+      "view": null,
+      "teacher": null
+    },
+    {
+      "name": "flux-pretrained-k28",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/{dataset}_multiblock_ens8/*/multistep_{split}_feats_oneshot_g1.0_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev", "k": 28},
+      "teacher": "medsiglip-224up"
+    },
+    {
+      "name": "flux-fm",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_fm>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-fm_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev+lora:fm", "k": 28},
+      "teacher": "medsiglip-224up"
+    },
+    {
+      "name": "flux-sem",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_sem>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-sem_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev+lora:sem", "k": 28},
+      "teacher": "medsiglip-224up"
+    },
+    {
+      "name": "flux-proj",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_proj>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev+lora:proj", "k": 28},
+      "teacher": "medsiglip-224up"
+    },
+    {
+      "name": "flux-semt-lo",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_semt-lo>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev+lora:proj", "k": 28},
+      "teacher": "medsiglip-224up"
+    },
+    {
+      "name": "flux-semt-hi",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_semt-hi>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev+lora:proj", "k": 28},
+      "teacher": "medsiglip-224up"
+    },
+    {
+      "name": "flux-proj-web",
+      "kind": "flux",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_web>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "view": null,
+      "expect": {"extraction_mode": "ONESHOT", "ensemble_size": 8, "weights": "flux-dev+lora:proj", "k": 28},
+      "teacher": "dinov3-web"
+    }
+  ]
+}

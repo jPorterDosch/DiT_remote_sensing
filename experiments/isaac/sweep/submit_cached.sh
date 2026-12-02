@@ -19,7 +19,7 @@
 # ============================================================================
 set -euo pipefail
 _dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-while [ "$_dir" != "/" ] && [ ! -d "$_dir/.git" ]; do _dir="$(dirname "$_dir")"; done
+while [ "$_dir" != "/" ] && [ ! -e "$_dir/.git" ]; do _dir="$(dirname "$_dir")"; done  # -e: worktrees (.git is a file)
 cd "$_dir"
 export PATH="$HOME/.conda/envs/DiTF/bin:$PATH"
 
