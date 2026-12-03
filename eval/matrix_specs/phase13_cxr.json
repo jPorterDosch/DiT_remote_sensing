@@ -14,7 +14,8 @@
     "line of its log). A row whose files do not exist is reported MISSING, never scored.",
     "Teachers: MedSigLIP arms are compared with medsiglip-224up (the view the student was taught from, design 7.2); the",
     "web-teacher arm with dinov3-web.",
-    "pairs (design 7.2 / 8.4): paired B - A at 100 % with the dataset's bootstrap unit. medsiglip-224up -> medsiglip-448 is the degraded-teacher reading of 7.2; the arm pairs are the joint-vs-ablation comparisons of 8.1 / 8.5 (proj against FM-only, semantic-only, pretrained, the web teacher; lo / hi against proj)."
+    "pairs (design 7.2 / 8.4): paired B - A at 100 % with the dataset's bootstrap unit. medsiglip-224up -> medsiglip-448 is the degraded-teacher reading of 7.2; the arm pairs are the joint-vs-ablation comparisons of 8.1 / 8.5 (proj against FM-only, semantic-only, pretrained, the web teacher; lo / hi against proj).",
+    "OWN-BEST BLOCK ROWS (as remote sensing, phase2.json: frozen-best vs adapted-best): after each row's block sweep (sweep/probe_multiblock.sbatch + select_multiblock.sbatch, selected on val by AUROC), add a row '<name>-best' with the same features and expect plus per_dataset {<dataset>: {expect: {k: <selected block>}}}, and the matching -best pairs. The k = 28 rows stay: they are the fixed aligned-block reading."
   ],
   "fractions": [
     0.01,

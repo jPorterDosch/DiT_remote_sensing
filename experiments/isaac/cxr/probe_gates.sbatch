@@ -44,4 +44,4 @@ DATASET="${DATASET:?set DATASET=chestxray14 | chexpert | vindr_cxr_kaggle}"
 D=/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr
 DEFAULT_FEATURES="$D/eval_feats/medsiglip448-9cea28a1a119_224up_${DATASET}_{split}.npz"  # not inside ${..:-..}: {split}'s brace would close it
 FEATURES="${FEATURES:-$DEFAULT_FEATURES}"
-python3 -m eval.cxr_gates --dataset "$DATASET" --features "$FEATURES" --view "${VIEW:-mp}"
+python3 -m eval.cxr_gates --dataset "$DATASET" --features "$FEATURES" --view "${VIEW:-cls,mp,clsmp}"

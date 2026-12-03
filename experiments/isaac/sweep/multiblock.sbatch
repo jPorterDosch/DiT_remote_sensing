@@ -60,11 +60,11 @@ set -euo pipefail
 
 DATASET="${DATASET:?submit with --export=ALL,DATASET=<OFFICIAL key>}"
 SMOKE="${SMOKE:-0}"
-# Chest X-ray datasets (design 6.4 / 8.3): BLOCKS must be given (28 plus one, e.g. 28-56; the 14-block
-# default would be about 125 GB per row, an estimate) and the scratch quota is checked before writing.
+# Chest X-ray datasets: the scratch quota is checked before writing (design 6.4). BLOCKS defaults to the
+# 14-block list below, as for GEO-Bench (the user, 2026-12-01: full block sweep on chest X-ray too,
+# superseding design 8.3's "28 plus one").
 KIND="$(python3 -m eval.official_tree kind "$DATASET")"  # assignment: an unknown dataset stops the job (set -e)
 if [ "$KIND" = cxr ]; then
-    : "${BLOCKS:?FATAL: chest X-ray dataset: set BLOCKS explicitly (design 8.3: block 28 plus one, e.g. 28-56)}"
     python3 -I experiments/isaac/cxr/quota_guard.py --min-free-gb 200
 fi
 BLOCKS="${BLOCKS:-4-8-12-18-19-24-28-33-38-43-48-54-55-56}"  # hyphen-separated: safe inside sbatch --export

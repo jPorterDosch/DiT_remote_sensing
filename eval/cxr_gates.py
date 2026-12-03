@@ -48,21 +48,23 @@ def _load(dataset: str, pattern: str, view: str):
         d = np.load(pattern.format(split=split), allow_pickle=False)
         if [F.path_key(p) for p in d["paths"]] != [F.path_key(p) for p in files]:
             raise SystemExit(f"{dataset} {split}: the cache's images differ from the tree's")
-        _, X = F.view("dino", d, view)
-        out[split] = (X, y, files)
+        out[split] = ({v: F.view("dino", d, v)[1] for v in view.split(",")}, y, files)
     return out
 
 
 def run_gates(dataset: str, data: dict, seed: int = 0) -> bool:
-    (Xtr, ytr, _), (Xva, yva, _), (Xte, yte, pte) = data["train"], data["val"], data["test"]
+    (Vtr, ytr, _), (Vva, yva, _), (Vte, yte, pte) = data["train"], data["val"], data["test"]
+    if not isinstance(Vtr, dict):  # one array = one view
+        Vtr, Vva, Vte = {"x": Vtr}, {"x": Vva}, {"x": Vte}
+    cands = {v: (Vtr[v], Vva[v], Vte[v]) for v in Vtr}  # the matrix's candidates, selected on val
     S.check_split_labels(dataset, "val", yva)
     S.check_split_labels(dataset, "test", yte)
     groups = S.units(dataset, pte)
     ytr_shuf = ytr[np.random.default_rng(seed).permutation(len(ytr))]  # train only, as remote sensing
 
-    _, _, real, _ = P.run_official({"x": (Xtr, Xva, Xte)}, ytr, yva, yte, c_grid=GATE_C_GRID, select="auroc")
+    _, _, real, _ = P.run_official(cands, ytr, yva, yte, c_grid=GATE_C_GRID, select="auroc")
     _, _, null_sel, _, proba = P.run_official(
-        {"x": (Xtr, Xva, Xte)}, ytr_shuf, yva, yte, c_grid=GATE_C_GRID, select="auroc", return_proba=True
+        cands, ytr_shuf, yva, yte, c_grid=GATE_C_GRID, select="auroc", return_proba=True
     )
     pt, lo, hi = S.auroc_ci(yte, proba, groups)
     pos_ok = real["auroc_mean"] - null_sel["auroc_mean"] >= MARGIN
@@ -78,7 +80,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", required=True, choices=sorted(F.OFFICIAL_CXR))
     p.add_argument("--features", required=True, help="kind-dino cache pattern with {split}")
-    p.add_argument("--view", default="mp")
+    # the MedSigLIP rows' candidates (features.MEDSIGLIP_OFFICIAL_VIEWS): the matrix selects among them on val
+    p.add_argument("--view", default=F.MEDSIGLIP_OFFICIAL_VIEWS)
     a = p.parse_args(argv)
     ok = run_gates(a.dataset, _load(a.dataset, a.features, a.view))
     print(("CXR_GATES_OK " if ok else "CXR_GATES_FAIL ") + a.dataset)

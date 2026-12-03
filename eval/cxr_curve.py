@@ -17,8 +17,10 @@ Every view -- each single timestep and the all-timestep concatenation -- gets it
 picked here. Gates (printed PASS / FAIL; FAIL exits 1):
   pairing  every snapshot holds the same train and val images, in the same order, with the same labels
            and timesteps (rule 11);
-  null     the first snapshot's concatenated view with the TRAIN labels permuted reads within 0.05 of
-           0.5 on the read half.
+  null     the first snapshot's concatenated view with the TRAIN labels permuted reads <= 0.55 on the read
+           half: one-sided, as the probe-instrument gate (eval/cxr_gates.py: on real features with rare
+           labels a shuffled-label null sits BELOW 0.5 without any fault; only a null above chance
+           signals leakage).
 """
 
 from __future__ import annotations
@@ -44,9 +46,11 @@ NULL_TOL = 0.05
 
 def load_cache(path: str) -> tuple[dict, np.ndarray, list[str], list[int]]:
     """{view: (N, D) features} -- t<timestep> for each timestep and concat<T>t when T > 1 -- plus the
-    labels, the image paths and the timesteps."""
+    labels, the image paths and the timesteps. RAW pooled features, the matrix's FLUX view
+    (features.py: official-protocol FLUX candidates are raw single-t slices + the raw concat; the
+    phase13 rows set no transform), so the curve monitors the same view the reported numbers use."""
     d = np.load(path, allow_pickle=False)
-    fi = F.ditf(d["feats"], d["mods"])  # (N, T, C)
+    fi = np.asarray(d["feats"], dtype=np.float32)  # (N, T, C)
     if fi.ndim != 3:
         raise SystemExit(f"{path}: expected (N, T, C) single-block features, got {fi.shape}")
     ts = (
@@ -75,8 +79,22 @@ def val_halves(units: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.flatnonzero(h == 0), np.flatnonzero(h == 1)
 
 
-def fit_select_read(Xtr, ytr, Xva, yva, sel_rows, read_rows) -> dict:
-    """Fit on train per C, choose C on the select half (first max in grid order), read on the read half."""
+def scored_labels(yva: np.ndarray, sel_rows: np.ndarray, read_rows: np.ndarray) -> np.ndarray:
+    """The labels with both classes in BOTH val halves: C, the peak step and the curve are all read over this
+    one fixed set (a rare label -- ChestX-ray14 val holds one with 2 positives -- can fall in one half only)."""
+
+    def both(r):
+        p = yva[r].sum(0)
+        return (p > 0) & (p < len(r))
+
+    return np.flatnonzero(both(sel_rows) & both(read_rows))
+
+
+def fit_select_read(Xtr, ytr, Xva, yva, sel_rows, read_rows, labels=None) -> dict:
+    """Fit on train per C, choose C on the select half (first max in grid order), read on the read half,
+    both over `labels` (default: scored_labels)."""
+    if labels is None:
+        labels = scored_labels(yva, sel_rows, read_rows)
     from sklearn.preprocessing import StandardScaler
 
     sc = StandardScaler().fit(Xtr)
@@ -84,11 +102,11 @@ def fit_select_read(Xtr, ytr, Xva, yva, sel_rows, read_rows) -> dict:
     best = None
     for Cv in C_GRID:
         _, _, proba = P.official_fit_eval(A, ytr, V, Cv, with_proba=True)
-        s = P.auroc_per_label(yva[sel_rows], proba[sel_rows])["auroc_mean"]
+        s = P.auroc_per_label(yva[np.ix_(sel_rows, labels)], proba[np.ix_(sel_rows, labels)])["auroc_mean"]
         if best is None or s > best[0]:
             best = (s, Cv, proba)
     s_sel, Cv, proba = best
-    r = P.auroc_per_label(yva[read_rows], proba[read_rows], ytr)
+    r = P.auroc_per_label(yva[np.ix_(read_rows, labels)], proba[np.ix_(read_rows, labels)], ytr[:, labels])
     return {
         "auroc_mean": r["auroc_mean"],
         "auroc_n_labels": r["auroc_n_labels"],
@@ -116,7 +134,7 @@ def main(argv=None) -> int:
     if len({s for s, _, _ in steps}) != len(steps):
         raise SystemExit("a step is listed twice")
 
-    ref = sel_rows = read_rows = None
+    ref = sel_rows = read_rows = labels = None
     curve: dict[str, list] = {}
     for step, ptr, pva in steps:
         vtr, ytr, paths_tr, ts = load_cache(ptr)
@@ -126,6 +144,9 @@ def main(argv=None) -> int:
         if ref is None:
             ref = (paths_tr, ytr, paths_va, yva, ts)
             sel_rows, read_rows = val_halves(patients_for(a.dataset, paths_va))
+            labels = scored_labels(yva, sel_rows, read_rows)
+            print(f"val halves: {len(sel_rows)} select / {len(read_rows)} read images; scored labels "
+                  f"{len(labels)} of {yva.shape[1]} (both classes in both halves)", flush=True)  # fmt: skip
         elif (paths_tr, paths_va, ts) != (ref[0], ref[2], ref[4]) or not (
             np.array_equal(ytr, ref[1]) and np.array_equal(yva, ref[3])
         ):
@@ -135,7 +156,7 @@ def main(argv=None) -> int:
             return 1
         row = []
         for v in vtr:
-            r = fit_select_read(vtr[v], ytr, vva[v], yva, sel_rows, read_rows)
+            r = fit_select_read(vtr[v], ytr, vva[v], yva, sel_rows, read_rows, labels)
             curve.setdefault(v, []).append({"step": step, **r})
             row.append(f"{v} {r['auroc_mean']:.4f}(C={r['C']:g})")
         print(f"step {step:>6}: " + "  ".join(row), flush=True)
@@ -147,11 +168,13 @@ def main(argv=None) -> int:
     vva0, yva0, _, _ = load_cache(steps[0][2])
     widest = list(vtr0)[-1]  # the concatenation when there are several timesteps
     perm = np.random.default_rng(0).permutation(len(ytr0))
-    null = fit_select_read(vtr0[widest], ytr0[perm], vva0[widest], yva0, sel_rows, read_rows)["auroc_mean"]
-    null_ok = abs(null - 0.5) <= NULL_TOL
+    null = fit_select_read(vtr0[widest], ytr0[perm], vva0[widest], yva0, sel_rows, read_rows, labels)[
+        "auroc_mean"
+    ]
+    null_ok = null <= 0.5 + NULL_TOL
     print(
         f"GATE null (permuted train labels, {widest}, step {steps[0][0]}): AUROC {null:.4f}, "
-        f"|x - 0.5| <= {NULL_TOL} {'PASS' if null_ok else 'FAIL'}"
+        f"<= {0.5 + NULL_TOL:.2f} {'PASS' if null_ok else 'FAIL'}"
     )
     for v, cv in curve.items():
         # the peak STEP is chosen on the select half and its AUROC read on the read half (rule 1)
@@ -167,6 +190,7 @@ def main(argv=None) -> int:
         "n_train": len(ref[0]),
         "n_val_select": len(sel_rows),
         "n_val_read": len(read_rows),
+        "scored_labels": [int(j) for j in labels],
         "timesteps": ref[4],
         "curve": curve,
         "null_view": widest,

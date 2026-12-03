@@ -40,38 +40,43 @@ CKPT="${CKPTS[0]}"
 echo "arm $ARM_NAME: run $RUN_DIR, checkpoint $CKPT"
 
 # campus-gpu allows 6 submitted jobs per user (sacctmgr QOS MaxSubmitJobsPerUser): six arms finishing close
-# together would be refused there. Retry a refused submission every 5 min for up to 2.5 h, then fail loudly.
-submit() {
-    # the job id comes from stdout only: sbatch also prints notices on stderr (the OpenMP hint) even
-    # when the submission succeeds, so a merged stream would look like a failure -- and a retry would
-    # submit the job twice
-    local out err rc i
-    err="$(mktemp)"
-    for i in $(seq 1 30); do
-        rc=0; out="$(sbatch --parsable "$@" 2>"$err")" || rc=$?
-        if [ "$rc" = 0 ] && [[ "$out" =~ ^[0-9]+ ]]; then rm -f "$err"; echo "${out%%;*}"; return 0; fi
-        if grep -q 'QOSMaxSubmitJobPerUserLimit\|job submit limit' "$err"; then
-            echo "submit refused (QOS limit), retry $i/30 in 5 min" >&2; sleep 300
-        else
-            echo "FATAL: sbatch failed (rc $rc): $(cat "$err") $out" >&2; rm -f "$err"; return 1
-        fi
-    done
-    rm -f "$err"; echo "FATAL: still over the QOS submit limit after 2.5 h" >&2; return 1
-}
-
-CURVE="$(submit --nice=6000 --job-name="cxr14-curve-$ARM_NAME" \
-    --export=ALL,RUN_DIR="$RUN_DIR"$SMOKE_ENV experiments/isaac/cxr/quality_curve.sbatch)"
-EXTRACT="$(submit --nice=6000 --job-name="cxr14-eval-$ARM_NAME" --array=0-2 \
-    --export=ALL,CKPT="$CKPT",EXTRACT_DATASETS="chestxray14 chexpert vindr_cxr_kaggle",BLOCKS="$BLOCKS"$SMOKE_ENV \
-    experiments/isaac/git10m/extract_ckpt.sbatch)"
-GEN="$(submit --nice=6000 --job-name="cxr14-gen-eval-$ARM_NAME" \
-    --export=ALL,CORPUS=cxr14,CKPT="$CKPT",N="$N" experiments/isaac/git10m/gen_eval.sbatch)"
-
+# together would be refused there. A refused submission is retried every 5 min until ONE deadline shared by
+# all three submissions (2 h 40 min after start, inside this job's 3 h), then the job fails loudly. Every
+# submitted job is appended to the record the moment it is submitted, so a failure still says what went out.
+DEADLINE=$(( $(date +%s) + 160 * 60 ))
 REC="logs/cxr14-chain-${ARM_NAME}-${TRAIN_JOB}.txt"
 {
     echo "arm=$ARM_NAME train_job=$TRAIN_JOB run_dir=$RUN_DIR"
     echo "checkpoint=$CKPT blocks=$BLOCKS"
-    echo "curve_job=$CURVE extract_array=$EXTRACT gen_eval_job=$GEN"
-    echo "fill eval/matrix_specs/phase13_cxr.json: <RUN_${ARM_NAME}> = $(basename "$RUN_DIR")"
-} | tee "$REC"
+} > "$REC"
+submit() {
+    # the job id comes from stdout only: sbatch also prints notices on stderr (the OpenMP hint) even
+    # when the submission succeeds, so a merged stream would look like a failure -- and a retry would
+    # submit the job twice
+    local out err rc i=0
+    err="$(mktemp)"
+    while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+        i=$((i + 1))
+        rc=0; out="$(sbatch --parsable "$@" 2>"$err")" || rc=$?
+        if [ "$rc" = 0 ] && [[ "$out" =~ ^[0-9]+ ]]; then rm -f "$err"; echo "${out%%;*}"; return 0; fi
+        if grep -q 'QOSMaxSubmitJobPerUserLimit\|job submit limit' "$err"; then
+            echo "submit refused (QOS limit), attempt $i, retry in 5 min (deadline $(date -d @"$DEADLINE" +%T))" >&2; sleep 300
+        else
+            echo "FATAL: sbatch failed (rc $rc): $(cat "$err") $out" >&2; rm -f "$err"; return 1
+        fi
+    done
+    rm -f "$err"; echo "FATAL: still over the QOS submit limit at the deadline; see $REC for what was submitted" >&2; return 1
+}
+
+CURVE="$(submit --nice=6000 --job-name="cxr14-curve-$ARM_NAME" \
+    --export=ALL,RUN_DIR="$RUN_DIR"$SMOKE_ENV experiments/isaac/cxr/quality_curve.sbatch)"
+echo "curve_job=$CURVE" | tee -a "$REC"
+EXTRACT="$(submit --nice=6000 --job-name="cxr14-eval-$ARM_NAME" --array=0-2 \
+    --export=ALL,CKPT="$CKPT",EXTRACT_DATASETS="chestxray14 chexpert vindr_cxr_kaggle",BLOCKS="$BLOCKS"$SMOKE_ENV \
+    experiments/isaac/git10m/extract_ckpt.sbatch)"
+echo "extract_array=$EXTRACT" | tee -a "$REC"
+GEN="$(submit --nice=6000 --job-name="cxr14-gen-eval-$ARM_NAME" \
+    --export=ALL,CORPUS=cxr14,CKPT="$CKPT",N="$N" experiments/isaac/git10m/gen_eval.sbatch)"
+echo "gen_eval_job=$GEN" | tee -a "$REC"
+echo "fill eval/matrix_specs/phase13_cxr.json: <RUN_${ARM_NAME}> = $(basename "$RUN_DIR")" | tee -a "$REC"
 echo "CXR14_CHAIN_OK $ARM_NAME"

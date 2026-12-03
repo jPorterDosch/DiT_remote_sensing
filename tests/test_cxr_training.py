@@ -215,3 +215,14 @@ def test_curve_c_grid_is_the_matrix_grid():
 
     spec = json.load(open(os.path.join(ROOT, "eval", "matrix_specs", "phase13_cxr.json")))
     assert list(CC.C_GRID) == spec["c_grid"]
+
+
+def test_curve_scores_one_label_set_present_in_both_val_halves():
+    from eval import cxr_curve as CC
+
+    y = np.zeros((8, 3), dtype=np.int64)
+    y[[0, 4], 0] = 1  # label 0: one positive in each half
+    y[[0, 2], 1] = 1  # label 1: both positives in the select half only
+    y[:, 2] = 1  # label 2: no negative anywhere
+    sel, read = np.array([0, 1, 2, 3]), np.array([4, 5, 6, 7])
+    assert list(CC.scored_labels(y, sel, read)) == [0]

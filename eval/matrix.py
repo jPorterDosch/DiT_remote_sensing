@@ -30,7 +30,8 @@ Spec (JSON): {"fractions": [...], "seeds": [...], "c_grid": [...], "datasets": [
               "expect": {...flux pins... | satdifuser: {"scale": ...}},
               "teacher": name | null, "per_dataset": {dataset: {overrides}}}]}
 Metrics: top-1 (single-label), micro-F1 (multi-label); never averaged across datasets. Multi-label
-cells also store the test probabilities (`proba`) and the mean per-label AUROC (`auroc_mean`, with
+cells also store the test ranking scores (`scores`: decision_function, the logit -- probabilities
+saturate at 1.0 and would tie) and the mean per-label AUROC (`auroc_mean`, with
 the per-label values in `selected`), next to micro-F1, which stays the score and the selection metric.
 """
 
@@ -296,7 +297,8 @@ def cell_config(
     resolved = {k: v for k, v in _resolve(model, dataset).items() if k != "drop_nonfinite_train_rows"}
     # Chest X-ray cells select and score by mean per-label AUROC (design 8.4, the user 2026-11-30). The
     # key exists only for those datasets, so every GEO-Bench cell keeps its stored config.
-    extra = {"select_metric": "auroc"} if S.is_cxr(dataset) else {}
+    # auroc_scores: cells ranked by probabilities (saturating at 1.0, ties) are refused, not reused
+    extra = {"select_metric": "auroc", "auroc_scores": "decision_function"} if S.is_cxr(dataset) else {}
     return {
         **extra,
         "model": resolved,
@@ -464,7 +466,7 @@ def run(
                         {}
                         if proba is None
                         else {
-                            "proba": proba.astype(np.float64),  # as scored: no float32 ties
+                            "scores": proba.astype(np.float64),  # logits, as scored
                             "auroc_mean": np.array(sel["auroc_mean"]),
                             "micro_f1": np.array(P.metric(correct)),
                         }
@@ -523,7 +525,7 @@ def _load_cell(path: str) -> dict:
         "inputs": json.loads(str(d["inputs"])),
         "config": json.loads(str(d["config"])),
         "compute": json.loads(str(d["compute"])) if "compute" in d.files else {},
-        "proba": d["proba"] if "proba" in d.files else None,
+        "proba": d["scores"] if "scores" in d.files else None,  # AUROC ranking scores (logits)
     }
 
 
@@ -833,6 +835,13 @@ def plot_curves(spec: dict, summary: dict, out_dir: str) -> list[str]:
 
 
 def report(spec: dict, out_dir: str, accept_thread_share: bool = False) -> str:
+    # a chest X-ray spec's cells live in the store; reporting elsewhere would find none and overwrite the
+    # GEO-Bench summary.json / summary.md in results/matrix
+    for dataset in spec["datasets"]:
+        if S.is_cxr(dataset):
+            from eval.official_tree import require_store
+
+            require_store(dataset, out_dir)
     cells, missing = collect(spec, out_dir, accept_thread_share)
     summary = summarize(spec, cells)
     pairs = summarize_pairs(spec, cells)

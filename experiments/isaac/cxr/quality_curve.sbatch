@@ -4,7 +4,8 @@
 # (step 0), every lora_snap_step*.pt snapshot and the final lora_last checkpoint, each extracted on
 # two pinned image sets of the ChestX-ray14 probe tree -- a seeded TRAIN_N-image subset of the train
 # split and the whole val split (2,000 images of validation-bucket patients) -- at the nine training
-# timesteps, ensemble 1, block 28; then eval.cxr_curve (CPU, in this job): fit on the train subset per C
+# timesteps, ensemble 1, block 28; then eval.cxr_curve (CPU, quality_curve_score.sbatch, submitted at the
+# end of this job): fit on the train subset per C
 # of the matrix grid, choose C on one patient half of val, read mean per-label AUROC on the other half,
 # one curve per view (each timestep and the nine-timestep concat; none is picked). No test image.
 # A monitor, never a result row; the reported checkpoint stays step 20,000 unless the user decides.
@@ -90,6 +91,26 @@ extract_split() {
     local s="$1" split="$2" seed="$3"; shift 3
     local out="$BASE/step$(printf %08d "$s")/$split" hit
     hit="$(ls "$out"/*/multistep_"$split"_feats_oneshot_g1.0*.npz 2>/dev/null | head -1 || true)"
+    # reuse only a COMPLETE cache (run.py writes _meta.json after the npz; a killed write leaves none) made
+    # from THIS step's weights: the checkpoint's sha1 (pretrained: no adapter), timesteps, ensemble and size
+    # recorded in the meta must equal this request -- a retrained arm with the same run name never reuses
+    # the old run's features (as extract_ckpt.sbatch's reuse check)
+    if [ -n "$hit" ] && [ -f "${hit%.npz}_meta.json" ]; then
+        local want_sha=""; [ -n "${CK[$s]}" ] && want_sha="$(sha1sum "${CK[$s]}" | cut -d' ' -f1)"
+        python3 - "${hit%.npz}_meta.json" "$want_sha" "${T_LIST[*]}" "$@" <<'PY' || hit=""
+import json, sys
+m = json.load(open(sys.argv[1]))
+want_sha, ts, sub = sys.argv[2] or None, [int(t) for t in sys.argv[3].split()], sys.argv[4:]
+want = {"lora_checkpoint_sha1": want_sha, "t": ts, "ensemble_size": 1}
+if "--subset-size" in sub:
+    want["subset_size"] = int(sub[sub.index("--subset-size") + 1])
+bad = {k: (m.get(k), v) for k, v in want.items() if m.get(k) != v}
+print(f"  reuse check {sys.argv[1]}: " + (f"differs {bad} -- re-extracting" if bad else "matches"), file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+    else
+        hit=""
+    fi
     if [ -z "$hit" ]; then
         rm -rf "$out"  # an interrupted extraction: start it clean
         local LORA=()
@@ -113,4 +134,11 @@ for s in "${STEPS[@]}"; do
     va="$(extract_split "$s" val 44 "${VAL_SUB[@]}")"
     CACHES+=("$s=$tr,$va")
 done
-python3 -m eval.cxr_curve --dataset "$DATASET" --out "$BASE/curve_t${TS}.json" "${CACHES[@]}"
+# The probe fits (13 steps x 10 views x 9 C, one-vs-rest) are CPU work: a separate CPU job, so this A40
+# never idles through them (ISAAC cancels a GPU idle for 120 min). It reads the cache list written here.
+printf '%s\n' "${CACHES[@]}" > "$BASE/caches.txt"
+SCORE_PART=()  # campus (the script's default; long is ~a week deep); a smoke's few hundred images fit short
+[ "${SMOKE:-0}" = 1 ] && SCORE_PART=(-p short -q short -t 1:00:00)
+SCORE_JOB="$(sbatch --parsable --nice=6000 "${SCORE_PART[@]}" --job-name="cxr14-curve-score${TAG}" \
+    --export=ALL,BASE="$BASE",TS="$TS",DATASET="$DATASET" experiments/isaac/cxr/quality_curve_score.sbatch)"
+echo "extraction done; CPU scoring job $SCORE_JOB (logs/cxr14-curve-score${TAG}-$SCORE_JOB.out, success line CXR_CURVE_OK)"

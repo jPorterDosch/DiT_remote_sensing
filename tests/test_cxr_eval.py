@@ -10,7 +10,6 @@ import sys
 
 import numpy as np
 import pytest
-from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for p in (ROOT, os.path.join(ROOT, "src")):
@@ -115,9 +114,19 @@ def test_probe_gates_pass_on_a_sound_instrument_and_can_fail(monkeypatch):
     flat = {s: (rng.normal(size=X.shape), y, p) for s, (X, y, p) in data.items()}
     assert not G.run_gates("chestxray14", flat)
     # a "shuffle" that leaves the labels in place = leakage: the null reads far above 0.55 and fails
-    monkeypatch.setattr(
-        G.np.random, "default_rng", lambda seed: SimpleNamespace(permutation=lambda m: np.arange(m))
-    )
+    real_rng = np.random.default_rng
+
+    class NoShuffle:  # permutation() is the identity; everything else (the bootstrap's draws) is real
+        def __init__(self, seed):
+            self._g = real_rng(seed)
+
+        def permutation(self, m):
+            return np.arange(m)
+
+        def __getattr__(self, name):
+            return getattr(self._g, name)
+
+    monkeypatch.setattr(G.np.random, "default_rng", NoShuffle)
     assert not G.run_gates("chestxray14", data)
 
 
@@ -160,7 +169,7 @@ def test_matrix_scores_cxr_cells_by_auroc_in_the_store_and_leaves_geobench_alone
     assert (
         float(d["score"]) == float(d["auroc_mean"]) == sel["auroc_mean"] and sel["select_metric"] == "auroc"
     )
-    assert cfg["select_metric"] == "auroc" and "micro_f1" in d.files and d["proba"].shape == yte.shape
+    assert cfg["select_metric"] == "auroc" and "micro_f1" in d.files and d["scores"].shape == yte.shape
     cells, missing = M.collect(spec, out)
     summ = M.summarize(spec, cells)
     row = summ["A"]["chestxray14"]
@@ -203,7 +212,7 @@ def _auroc_block(path, k, val, test_good, y):
         C_grid=np.array(grid), val_table=np.array(json.dumps(rows)), timesteps=np.array([100]),
         test_paths=np.array([f"/t/test/{i}.png" for i in range(len(y))]), test_labels=y,
         pins=np.array(json.dumps({"k": k})), run_name=np.array(f"b{k}"), smoke=np.array(True),
-        select_metric=np.array("auroc"), **sealed,
+        select_metric=np.array("auroc"), auroc_scores=np.array("decision_function"), **sealed,
     )  # fmt: skip
     return str(path)
 
@@ -228,7 +237,9 @@ def test_block_sweep_selects_on_val_auroc_and_opens_one_cell(store, tmp_path, mo
     info = json.loads(str(d["info"]))
     assert info["selected"]["candidate"] == "concat2t" and info["selected"]["C"] == 1.0
     assert (
-        info["auroc_mean"] == 1.0 and str(d["select_metric"]) == "auroc" and d["proba__test"].shape == y.shape
+        info["auroc_mean"] == 1.0
+        and str(d["select_metric"]) == "auroc"
+        and d["scores__test"].shape == y.shape
     )
     # the control's chance level for AUROC is 0.5, not the best constant predictor's micro-F1
     assert sweep.chance_of(y, "auroc") == 0.5
@@ -239,6 +250,16 @@ def test_block_sweep_selects_on_val_auroc_and_opens_one_cell(store, tmp_path, mo
     np.savez(tmp_path / "b33m.npz", **dq)
     with pytest.raises(SystemExit, match="not one sweep"):
         sweep.load_blocks([p, str(tmp_path / "b33m.npz")], "chestxray14")
+    # a block that sealed probabilities (no auroc_scores stamp) is refused by select and never mixes with logits
+    dq = dict(np.load(p, allow_pickle=True))
+    dq.pop("auroc_scores")
+    dq["k"] = np.array(33)  # another block, so load_blocks reaches the identity check
+    np.savez(tmp_path / "b28p.npz", **dq)
+    with pytest.raises(SystemExit, match="not logits"):
+        sweep.main(["select", "--dataset", "chestxray14", "--arm", "flux-x", "--blocks", str(tmp_path / "b28p.npz"),
+                    "--out-dir", out_dir, "--skip-control"])  # fmt: skip
+    with pytest.raises(SystemExit, match="not one sweep"):
+        sweep.load_blocks([p, str(tmp_path / "b28p.npz")], "chestxray14")
 
 
 def test_gates_and_curve_use_the_matrix_c_grid():
@@ -246,3 +267,66 @@ def test_gates_and_curve_use_the_matrix_c_grid():
 
     spec = json.load(open(os.path.join(ROOT, "eval", "matrix_specs", "phase13_cxr.json")))
     assert list(S.C_GRID) == spec["c_grid"] and G.GATE_C_GRID == S.C_GRID and CC.C_GRID == S.C_GRID
+
+
+def test_cxr_report_refuses_out_dir_outside_the_store_and_cells_record_the_auroc_scores(store, tmp_path):
+    spec = _cxr_spec()
+    with pytest.raises(SystemExit, match="outside the CXR store"):
+        M.report(spec, str(tmp_path / "results" / "matrix"))  # would overwrite the GEO-Bench summary
+    cfg = M.cell_config(spec["models"][0], "chestxray14", 1.0, 0, (1.0,))
+    assert cfg["auroc_scores"] == "decision_function" and cfg["select_metric"] == "auroc"
+
+
+def test_auroc_ranks_by_the_logit_which_does_not_saturate():
+    """Regression (review 2026-12-02): expit rounds to 1.0 above a logit of ~37, so confident positives tie
+    under predict_proba and AUROC drops; the ranking scores are decision_function (the logit)."""
+    rng = np.random.default_rng(8)
+    y = (rng.random((300, 2)) < 0.3).astype(np.int64)
+    X = np.c_[y * 60.0 + rng.normal(size=(300, 2)), rng.normal(size=(300, 5))]  # far-separated positives
+    pred, _, scores = P.official_fit_eval(X, y, X, 100.0, with_proba=True)
+    clf = P.official_lr(100.0, y).fit(X, y)
+    proba = clf.predict_proba(X)
+    assert (proba[y == 1] == 1.0).sum() > 1  # the probabilities do saturate here ...
+    assert np.array_equal(scores, clf.decision_function(X))  # ... the ranking scores are the logits
+    assert np.array_equal(pred, (scores > 0).astype(np.int64))  # logit > 0 <=> proba > 0.5: same predictions
+    assert np.unique(scores[:, 0][y[:, 0] == 1]).size == int(y[:, 0].sum())  # no ties among the positives
+
+
+def test_bootstrap_keeps_one_label_set():
+    """A resample in which a label lacks a class is dropped, never averaged over fewer labels; too many of
+    them refuse the interval."""
+    rng = np.random.default_rng(9)
+    y = np.zeros((200, 2), dtype=np.int64)
+    y[:, 0] = rng.random(200) < 0.4
+    y[[3], 1] = 1  # one positive: it vanishes from ~37% of resamples
+    s = y + rng.normal(0, 0.5, y.shape)
+    assert np.isnan(S._auroc_mean(y[y[:, 1] == 0], s[y[:, 1] == 0]))
+    with pytest.raises(SystemExit, match="lack a class"):
+        S.auroc_ci(y, s, np.arange(200), n=200)
+
+
+def test_done_status_refuses_cxr_blocks_that_are_not_logit_auroc_blocks(tmp_path):
+    """Rule 6: the sweep's resume check must fire on a chest X-ray block that sealed probabilities (no
+    auroc_scores stamp) or selected by micro-F1, so probe_multiblock re-probes it instead of reusing it."""
+    from eval import sweep
+
+    y = np.zeros((10, 2), dtype=np.int64)
+    y[:5, 0] = y[::2, 1] = 1
+    p = _auroc_block(tmp_path / "b28.npz", 28, [[0.5, 0.5], [0.5, 0.5]], lambda c, Cv: True, y)
+    d = dict(np.load(p, allow_pickle=True))
+    d["config"] = np.array(json.dumps({"features": {}}))
+    variants = {
+        "unstamped": {k: v for k, v in d.items() if k != "auroc_scores"},
+        "metric": {**d, "select_metric": np.array("metric")},
+    }
+    for name, v in variants.items():
+        f = tmp_path / f"{name}.npz"
+        np.savez(f, **v)
+        code, why = sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path))
+        assert code == 5 and ("not logits" in why or "not 'auroc'" in why), (name, code, why)
+    # the stamped logit block gets past both CXR checks: it reaches the input-file check that follows, which
+    # this synthetic block (no recorded inputs) fails
+    f = tmp_path / "stamped.npz"
+    np.savez(f, **d)
+    with pytest.raises(SystemExit, match="records no input files"):
+        sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path))

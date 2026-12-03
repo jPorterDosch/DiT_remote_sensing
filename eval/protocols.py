@@ -464,13 +464,15 @@ def _n_not_converged(clf, wl) -> int:
 
 
 def official_fit_eval(Xtr, ytr, Xev, Cv, with_proba: bool = False):
-    """Source: m_eurosat_probe.fit_eval / dinov2_m_eurosat.fit_eval (identical). with_proba: also
-    return predict_proba(Xev) of the same fit (the predictions are unchanged)."""
+    """Source: m_eurosat_probe.fit_eval / dinov2_m_eurosat.fit_eval (identical). with_proba: also return
+    the RANKING SCORES of the same fit for AUROC -- decision_function (the logit), not predict_proba:
+    expit rounds to exactly 1.0 above a logit of ~37 in float64, so confident positives would tie and
+    lose their order (review 2026-12-02); AUROC depends on the order only. Predictions are unchanged."""
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always", ConvergenceWarning)
         clf = official_lr(Cv, ytr).fit(Xtr, ytr)
     if with_proba:
-        return clf.predict(Xev), _n_not_converged(clf, wl), clf.predict_proba(Xev)
+        return clf.predict(Xev), _n_not_converged(clf, wl), clf.decision_function(Xev)
     return clf.predict(Xev), _n_not_converged(clf, wl)
 
 
@@ -635,7 +637,8 @@ def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metri
     the sweep gate on ISAAC). Test predictions are returned for SEALED storage only --
     eval/sweep.py selects on val and opens exactly one of them.
     select="auroc" (chest X-ray): "val_acc" is the mean per-label AUROC and each sealed test entry
-    holds the test PROBABILITIES (N, L) of the cell, from which the one opened cell's AUROC is read."""
+    holds the test RANKING SCORES (N, L; decision_function, the logit) of the cell, from which the one
+    opened cell's AUROC is read; its predictions are score > 0 (= predict_proba > 0.5)."""
     if select not in SELECT_METRICS or (select == "auroc" and np.asarray(ytr).ndim != 2):
         raise ValueError(f"select={select!r}: one of {SELECT_METRICS}; auroc needs multi-hot labels")
     budget_ovr_jobs(cands, ytr)
@@ -649,9 +652,9 @@ def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metri
                     warnings.simplefilter("always", ConvergenceWarning)
                     clf = official_lr(Cv, ytr).fit(A, ytr)
                 n_warn = _n_not_converged(clf, wl)
-                if select == "auroc":
-                    val = auroc_per_label(yva, clf.predict_proba(V))["auroc_mean"]
-                    test_preds[(name, Cv)] = clf.predict_proba(T).astype(np.float64)  # no float32 ties
+                if select == "auroc":  # rank by the logit (official_fit_eval: expit saturates at 1.0)
+                    val = auroc_per_label(yva, clf.decision_function(V))["auroc_mean"]
+                    test_preds[(name, Cv)] = clf.decision_function(T).astype(np.float64)
                 else:
                     val = metric(per_image(yva, clf.predict(V)))
                     test_preds[(name, Cv)] = clf.predict(T)

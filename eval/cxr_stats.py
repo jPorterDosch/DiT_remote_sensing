@@ -63,11 +63,25 @@ def check_split_labels(dataset: str, split: str, y: np.ndarray) -> None:
 
 
 def _auroc_mean(y: np.ndarray, s: np.ndarray) -> float:
-    """Mean per-label AUROC over the labels with both classes present (bootstrap resamples only)."""
+    """Mean per-label AUROC over ALL labels; NaN if a label lacks a class (one estimand in every resample)."""
     from sklearn.metrics import roc_auc_score
 
-    vals = [roc_auc_score(y[:, j], s[:, j]) for j in range(y.shape[1]) if 0 < y[:, j].sum() < len(y)]
-    return float(np.mean(vals)) if vals else float("nan")
+    pos = y.sum(0)
+    if np.any(pos == 0) or np.any(pos == len(y)):
+        return float("nan")
+    return float(np.mean([roc_auc_score(y[:, j], s[:, j]) for j in range(y.shape[1])]))
+
+
+MAX_DROPPED = 0.01  # share of resamples a label may vanish from before the interval is refused
+
+
+def _finite(vals: np.ndarray, what: str) -> np.ndarray:
+    """Resamples in which a label lacks a class are dropped, not averaged over fewer labels (which would
+    mix estimands); more than MAX_DROPPED of them means the split is too thin for this interval."""
+    ok = np.isfinite(vals)
+    if (~ok).mean() > MAX_DROPPED:
+        raise SystemExit(f"{what}: {int((~ok).sum())} of {len(vals)} resamples lack a class of some label")
+    return vals[ok]
 
 
 def _resamples(groups: np.ndarray, n: int, seed: int):
@@ -84,8 +98,7 @@ def auroc_ci(y, proba, groups, n: int = N_BOOT, seed: int = 0) -> tuple[float, f
     """Mean per-label AUROC and its cluster-bootstrap 95 % interval over `groups`."""
     y, proba = np.asarray(y), np.asarray(proba)
     point = _auroc_mean(y, proba)
-    boots = np.array([_auroc_mean(y[i], proba[i]) for i in _resamples(groups, n, seed)])
-    boots = boots[np.isfinite(boots)]
+    boots = _finite(np.array([_auroc_mean(y[i], proba[i]) for i in _resamples(groups, n, seed)]), "auroc_ci")
     return point, float(np.quantile(boots, 0.025)), float(np.quantile(boots, 0.975))
 
 
@@ -94,6 +107,8 @@ def paired_auroc_delta(y, pa, pb, groups, n: int = N_BOOT, seed: int = 0) -> tup
     difference (the same resampled units for both arms)."""
     y, pa, pb = np.asarray(y), np.asarray(pa), np.asarray(pb)
     point = _auroc_mean(y, pb) - _auroc_mean(y, pa)
-    d = np.array([_auroc_mean(y[i], pb[i]) - _auroc_mean(y[i], pa[i]) for i in _resamples(groups, n, seed)])
-    d = d[np.isfinite(d)]
+    d = _finite(
+        np.array([_auroc_mean(y[i], pb[i]) - _auroc_mean(y[i], pa[i]) for i in _resamples(groups, n, seed)]),
+        "paired_auroc_delta",
+    )
     return float(point), float(np.quantile(d, 0.025)), float(np.quantile(d, 0.975))

@@ -181,6 +181,13 @@ def run_block(args) -> str:
         extra.pop("X3", None), extra.pop("slots", None)
         sel = None
         with threadpool_limits(limits=SWEEP_FIT_THREADS, user_api="blas"):  # see SWEEP_FIT_THREADS
+            # design 8.4: a single-class val / test label is an error (not checked on --smoke-sizes subsets,
+            # which are never quoted and too small to hold both classes of every label)
+            if select_metric == "auroc" and not sizes:
+                from eval import cxr_stats as CS
+
+                CS.check_split_labels(args.dataset, "val", yva)
+                CS.check_split_labels(args.dataset, "test", yte)
             rows, preds = P.official_all_cells(cands, ytr, yva, yte, c_grid=c_grid, select=select_metric)
     for r in rows:
         warn = "" if r["conv_warnings"] == 0 else f"  [NOT CONVERGED x{r['conv_warnings']}]"
@@ -219,6 +226,7 @@ def run_block(args) -> str:
                 compute=np.array(json.dumps(block_compute(head, np.asarray(ytr).ndim == 2, sel))),
                 smoke=np.array(bool(sizes)),
                 select_metric=np.array(select_metric),
+                **({"auroc_scores": np.array("decision_function")} if select_metric == "auroc" else {}),
                 **{_sealed_key(c, Cv): pr for (c, Cv), pr in preds.items()},
             )
             verify_block(tmp, expect_c_grid=c_grid, expect_head=head)
@@ -286,6 +294,13 @@ def done_status(
         )
     if head_of(d) != head:
         return 5, f"block head {head_of(d)!r} != requested {head!r}"
+    if dataset in F.OFFICIAL_CXR and select_metric_of(d) != "auroc":  # a pre-AUROC CXR block is stale
+        return (
+            5,
+            f"chest X-ray block selects by {select_metric_of(d)!r}, not 'auroc' (written before a37c5b3)",
+        )
+    if dataset in F.OFFICIAL_CXR and scores_kind_of(d) != "decision_function":  # sealed probabilities
+        return 5, f"chest X-ray block sealed {scores_kind_of(d)!r}, not logits (written before 2026-12-02)"
     if head == "tsweight":
         c_grid = TSWEIGHT_GRID
         if fusion_grid_of(d) != fusion_grid:
@@ -336,6 +351,12 @@ def select_metric_of(d) -> str:
     """ "auroc" for chest X-ray blocks (sealed probabilities), "metric" otherwise (and for every block
     written before the field existed)."""
     return str(d["select_metric"]) if "select_metric" in d.files else "metric"
+
+
+def scores_kind_of(d) -> str:
+    """What an AUROC block's sealed test entries hold: "decision_function" (logits) since 2026-12-02; blocks
+    without the stamp sealed predict_proba (tie-prone at 1.0) and are not current."""
+    return str(d["auroc_scores"]) if "auroc_scores" in d.files else "predict_proba"
 
 
 def chance_of(labels: np.ndarray, select_metric: str) -> float:
@@ -551,7 +572,8 @@ def load_blocks(paths: list[str], dataset: str):
             [float(c) for c in d["C_grid"]],  # blocks run with different C grids are not one sweep
             head_of(d),  # an lr block and a tsweight block are different protocols
             fusion_grid_of(d),  # tsweight blocks on different hyperparameter grids are not one sweep
-            select_metric_of(d),  # AUROC (probability) blocks and metric (prediction) blocks never mix
+            select_metric_of(d),  # AUROC blocks and metric (prediction) blocks never mix
+            scores_kind_of(d) if select_metric_of(d) == "auroc" else None,  # nor logit and probability blocks
         )
         if ref is None:
             ref = ident
@@ -785,9 +807,13 @@ def run_select(args) -> str:
     paths = sorted({p for pat in args.blocks for p in glob.glob(pat)})
     if not paths:
         raise SystemExit(f"no block results match {args.blocks}")
-    blocks, block_paths, (test_paths, test_labels, cands, _, c_grid, _head, _fgrid, sel_metric) = load_blocks(
-        paths, args.dataset
+    blocks, block_paths, (test_paths, test_labels, cands, _, c_grid, _head, _fgrid, sel_metric, kind) = (
+        load_blocks(paths, args.dataset)
     )
+    if sel_metric == "auroc" and kind != "decision_function":
+        raise SystemExit(f"{args.dataset}: the blocks sealed {kind!r}, not logits -- re-probe them")
+    if args.dataset in F.OFFICIAL_CXR and sel_metric != "auroc":  # design 8.4 / the user: AUROC on CXR
+        raise SystemExit(f"{args.dataset}: the blocks select by {sel_metric!r}, not 'auroc' -- re-probe them")
     if sel_metric == "auroc":
         from eval.official_tree import require_store
 
@@ -832,8 +858,8 @@ def run_select(args) -> str:
     yte = np.asarray(test_labels)
     proba = None
     if sel_metric == "auroc":  # chest X-ray: the opened cell holds test probabilities
-        proba = opened
-        pred = (proba > 0.5).astype(np.int64)  # = MultiLabelLR.predict, so micro-F1 is unchanged
+        proba = opened  # ranking scores: the logit (protocols.official_all_cells)
+        pred = (proba > 0).astype(np.int64)  # logit > 0 <=> predict_proba > 0.5 = MultiLabelLR.predict
         correct = P.per_image(yte, pred)
         a = P.auroc_per_label(yte, proba)
         score, metric = a["auroc_mean"], "mean per-label AUROC"
@@ -879,7 +905,7 @@ def run_select(args) -> str:
         val_grid=np.array(json.dumps(grid)),
         smoke=np.array(smoke),
         select_metric=np.array(sel_metric),
-        **({"proba__test": proba} if proba is not None else {}),
+        **({"scores__test": proba} if proba is not None else {}),  # logits (AUROC ranking scores)
     )
     png = out.replace(".npz", ".png")
     plot(grid, best, cands, _title(args.dataset, args.arm, len(grid)), png, metric, score)
