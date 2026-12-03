@@ -30,7 +30,8 @@ Spec (JSON): {"fractions": [...], "seeds": [...], "c_grid": [...], "datasets": [
               "expect": {...flux pins... | satdifuser: {"scale": ...}},
               "teacher": name | null, "per_dataset": {dataset: {overrides}}}]}
 Metrics: top-1 (single-label), micro-F1 (multi-label); never averaged across datasets. Multi-label
-cells also store the test probabilities (`proba`) and the mean per-label AUROC (`auroc_mean`, with
+cells also store the test ranking scores (`scores`: decision_function, the logit -- probabilities
+saturate at 1.0 and would tie) and the mean per-label AUROC (`auroc_mean`, with
 the per-label values in `selected`), next to micro-F1, which stays the score and the selection metric.
 """
 
@@ -54,6 +55,7 @@ if REPO_ROOT not in sys.path:
 
 from eval import features as F  # noqa: E402
 from eval import probe as PR  # noqa: E402
+from eval import cxr_stats as S  # noqa: E402
 from eval import protocols as P  # noqa: E402
 from eval import wb  # noqa: E402
 
@@ -139,7 +141,9 @@ def blas_threads(n_rows: int) -> int:
     return int(min(BLAS_THREADS_CAP, max(1, n_rows // 256)))
 
 
-def fit_cell(cands: dict, tr: np.ndarray, ytr, yva, yte, c_grid, return_proba: bool = False):
+def fit_cell(
+    cands: dict, tr: np.ndarray, ytr, yva, yte, c_grid, return_proba: bool = False, select: str = "metric"
+):
     """eval.protocols.run_official on the probe-training rows `tr` (scaler fit on them), the
     same selection rule (first max over candidate order then C order) and a C grid argument.
     Multi-hot labels: the one-vs-rest fits spread over OVR_N_JOBS workers sized to the job's
@@ -155,7 +159,7 @@ def fit_cell(cands: dict, tr: np.ndarray, ytr, yva, yte, c_grid, return_proba: b
     n_jobs = P.budget_ovr_jobs(cands, ytr)
     threads = blas_threads(len(tr))
     with threadpool_limits(limits=threads, user_api="blas"):
-        out = _fit_cell(cands, tr, ytr, yva, yte, c_grid)
+        out = _fit_cell(cands, tr, ytr, yva, yte, c_grid, select)
     proba = out[2].pop("_proba", None)
     cpus = len(os.sched_getaffinity(0))
     # ovr_threads = the BLAS threads of each one-vs-rest label fit (protocols.OVR_FIT_THREADS, a
@@ -169,9 +173,12 @@ def fit_cell(cands: dict, tr: np.ndarray, ytr, yva, yte, c_grid, return_proba: b
     return (*out, compute, proba) if return_proba else (*out, compute)
 
 
-def _fit_cell(cands, tr, ytr, yva, yte, c_grid):
+def _fit_cell(cands, tr, ytr, yva, yte, c_grid, select: str = "metric"):
+    """select: protocols.SELECT_METRICS ("auroc" = mean per-label AUROC on val, chest X-ray datasets)."""
     from sklearn.preprocessing import StandardScaler
 
+    if select not in P.SELECT_METRICS or (select == "auroc" and np.asarray(ytr).ndim != 2):
+        raise ValueError(f"select={select!r}: one of {P.SELECT_METRICS}; auroc needs multi-hot labels")
     y = ytr[tr]
     best, table = None, []
     for name, (Atr, Ava, _) in cands.items():
@@ -179,9 +186,11 @@ def _fit_cell(cands, tr, ytr, yva, yte, c_grid):
         V = sc.transform(Ava)
         with P._shared_for_workers(lambda: sc.transform(Atr[tr]), y) as A:
             for Cv in c_grid:
-                pred, n_warn = P.official_fit_eval(A, y, V, Cv)
-                acc = P.metric(P.per_image(yva, pred))
-                table.append({"candidate": name, "C": Cv, "val_acc": acc, "conv_warnings": n_warn})
+                acc, _, n_warn, vf1 = P._val_score(A, y, V, yva, Cv, select)
+                row = {"candidate": name, "C": Cv, "val_acc": acc, "conv_warnings": n_warn}
+                if vf1 is not None:
+                    row["val_micro_f1"] = vf1
+                table.append(row)
                 if best is None or acc > best[0]:
                     best = (acc, name, Cv, n_warn)
             del A  # release the (deleted) memmap before the next candidate writes its own
@@ -196,10 +205,12 @@ def _fit_cell(cands, tr, ytr, yva, yte, c_grid):
     correct = P.per_image(yte, pred)
     sel = {"candidate": name, "C": Cv, "val_acc": val_acc, "sel_warn": sel_warn, "test_warn": n_warn}
     if multilabel:
-        # Mean per-label AUROC is added next to micro-F1 (which stays the cell's score and the
-        # selection metric). The test probabilities travel under "_proba"; fit_cell pops them
-        # off, so `sel` stays JSON-serialisable and comparable.
-        sel.update(P.auroc_per_label(yte, out[2]))
+        # Mean per-label AUROC beside micro-F1. GEO-Bench (select="metric"): micro-F1 is the cell's
+        # score and the selection metric; chest X-ray (select="auroc"): AUROC is both (run()). The
+        # test probabilities travel under "_proba"; fit_cell pops them off, so `sel` stays
+        # JSON-serialisable and comparable.
+        sel.update(P.auroc_per_label(yte, out[2], y))
+        sel["select_metric"] = select
         sel["_proba"] = out[2]
     return correct, pred, sel, table
 
@@ -284,7 +295,12 @@ def cell_config(
     # it leaves every other cell's numbers untouched (those record dropped_train_rows = []), so it
     # is not part of the identity -- setting it on a spec must not invalidate finished cells.
     resolved = {k: v for k, v in _resolve(model, dataset).items() if k != "drop_nonfinite_train_rows"}
+    # Chest X-ray cells select and score by mean per-label AUROC (design 8.4, the user 2026-11-30). The
+    # key exists only for those datasets, so every GEO-Bench cell keeps its stored config.
+    # auroc_scores: cells ranked by probabilities (saturating at 1.0, ties) are refused, not reused
+    extra = {"select_metric": "auroc", "auroc_scores": "decision_function"} if S.is_cxr(dataset) else {}
     return {
+        **extra,
         "model": resolved,
         "dataset": dataset,
         "frac": frac,
@@ -340,6 +356,13 @@ def run(
     c_grid = tuple(float(c) for c in spec.get("c_grid", DEFAULT_C_GRID))
     selection = spec.get("selection", "full-val")
     selection_stamp(selection, 1.0)  # validate
+    # Cells hold per-image labels, probabilities and file names: chest X-ray cells stay in the
+    # mode-700 CXR store (CheXpert / VinDr-CXR are patient data under data-use agreements).
+    for dataset in datasets:
+        if S.is_cxr(dataset):
+            from eval.official_tree import require_store
+
+            require_store(dataset, out_dir)
     log = []
     for model in models:
         for dataset in datasets:
@@ -381,6 +404,9 @@ def run(
                             )
                     if cands is None:
                         cands, ytr, yva, yte, paths, inputs = load_cands(model, dataset)
+                        if S.is_cxr(dataset):  # design 8.4: a single-class val / test label is an error
+                            S.check_split_labels(dataset, "val", yva)
+                            S.check_split_labels(dataset, "test", yte)
                         bad_train, bad_eval = nonfinite_rows(cands)
                         if bad_eval:
                             raise SystemExit(
@@ -429,15 +455,21 @@ def run(
                     else:
                         cands_fit = {k: (Atr, Ava[va], Ate) for k, (Atr, Ava, Ate) in cands.items()}
                         yva_fit = yva[va]
+                    select = "auroc" if S.is_cxr(dataset) else "metric"
                     correct, pred, sel, table, compute, proba = fit_cell(
-                        cands_fit, tr, ytr, yva_fit, yte, c_grid, return_proba=True
+                        cands_fit, tr, ytr, yva_fit, yte, c_grid, return_proba=True, select=select
                     )
-                    score = P.metric(correct)
+                    # The cell's score: mean per-label AUROC for chest X-ray, else top-1 / micro-F1
+                    score = sel["auroc_mean"] if select == "auroc" else P.metric(correct)
                     # multi-label: the test probabilities and mean per-label AUROC, next to micro-F1
                     auroc = (
                         {}
                         if proba is None
-                        else {"proba": proba.astype(np.float32), "auroc_mean": np.array(sel["auroc_mean"])}
+                        else {
+                            "scores": proba.astype(np.float64),  # logits, as scored
+                            "auroc_mean": np.array(sel["auroc_mean"]),
+                            "micro_f1": np.array(P.metric(correct)),
+                        }
                     )
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     tmp = path + ".tmp.npz"
@@ -493,6 +525,7 @@ def _load_cell(path: str) -> dict:
         "inputs": json.loads(str(d["inputs"])),
         "config": json.loads(str(d["config"])),
         "compute": json.loads(str(d["compute"])) if "compute" in d.files else {},
+        "proba": d["scores"] if "scores" in d.files else None,  # AUROC ranking scores (logits)
     }
 
 
@@ -577,6 +610,21 @@ def summarize(spec: dict, cells: dict) -> dict:
             else:
                 row["aulc_low"] = None
             row["inputs_absent"] = any(c["inputs_absent"] for cs in per_f.values() for c in cs)
+            if S.is_cxr(dataset):
+                # design 8.4: the 100 % interval (bootstrap unit of the dataset) and, per fraction,
+                # the most degenerate labels in any seed's training draw (constant score, AUROC 0.5)
+                if 1.0 in per_f:
+                    c1 = per_f[1.0][0]
+                    pt, lo, hi = S.auroc_ci(c1["labels"], c1["proba"], S.units(dataset, c1["paths"]))
+                    row["auroc_ci_100"] = {
+                        "auroc": pt,
+                        "ci_lo": lo,
+                        "ci_hi": hi,
+                        "unit": S.UNIT_NOTE[dataset],
+                    }
+                row["degenerate"] = {
+                    f: max(c["selected"].get("auroc_n_degenerate", 0) for c in per_f[f]) for f in per_f
+                }
             t = teacher_of.get(model)
             if t and t in cells and dataset in cells[t]:
                 row["teacher"] = t
@@ -593,7 +641,16 @@ def summarize(spec: dict, cells: dict) -> dict:
                                     f"{model} vs teacher {t} on {dataset}: test images differ or are "
                                     "ordered differently -- the paired delta would be meaningless"
                                 )
-                            d["delta"], d["ci_lo"], d["ci_hi"] = P.paired_delta(ct["correct"], cs["correct"])
+                            if S.is_cxr(dataset):  # AUROC difference, bootstrap unit of design 8.4
+                                g = S.units(dataset, cs["paths"])
+                                d["delta"], d["ci_lo"], d["ci_hi"] = S.paired_auroc_delta(
+                                    cs["labels"], ct["proba"], cs["proba"], g
+                                )
+                                d["unit"] = S.UNIT_NOTE[dataset]
+                            else:
+                                d["delta"], d["ci_lo"], d["ci_hi"] = P.paired_delta(
+                                    ct["correct"], cs["correct"]
+                                )
                         row["delta_vs_teacher"][f] = d
                 ta = summarize_aulc(cells[t][dataset], fractions)
                 if row["aulc"] is not None and ta is not None:
@@ -602,6 +659,32 @@ def summarize(spec: dict, cells: dict) -> dict:
                 if row.get("aulc_low") is not None and ta_low is not None:
                     row["delta_aulc_low_vs_teacher"] = row["aulc_low"] - ta_low
             out.setdefault(model, {})[dataset] = row
+    return out
+
+
+def summarize_pairs(spec: dict, cells: dict) -> list[dict]:
+    """Chest X-ray paired differences named by spec["pairs"] ([A, B] -> B - A): mean per-label AUROC at
+    100 % labels on the SAME test images, with the dataset's bootstrap unit (design 7.2: the @224up vs
+    @448 gap; design 8.4: arm differences). Pairs whose cells are missing are skipped (MISSING rows)."""
+    out = []
+    for a, b in spec.get("pairs", []):
+        for dataset in spec["datasets"]:
+            if not S.is_cxr(dataset):
+                continue
+            ca = (cells.get(a, {}).get(dataset) or {}).get(1.0)
+            cb = (cells.get(b, {}).get(dataset) or {}).get(1.0)
+            if not ca or not cb:
+                continue
+            ca, cb = ca[0], cb[0]
+            if not np.array_equal(ca["labels"], cb["labels"]) or ca["paths"] != cb["paths"]:
+                raise SystemExit(
+                    f"pair {a} / {b} on {dataset}: test images differ or are ordered differently"
+                )
+            d, lo, hi = S.paired_auroc_delta(
+                cb["labels"], ca["proba"], cb["proba"], S.units(dataset, cb["paths"])
+            )
+            out.append({"a": a, "b": b, "dataset": dataset, "delta": d, "ci_lo": lo, "ci_hi": hi,
+                        "unit": S.UNIT_NOTE[dataset]})  # fmt: skip
     return out
 
 
@@ -629,7 +712,11 @@ def tables_markdown(spec: dict, summary: dict, missing: list[dict]) -> str:
             "split. The budget is probe-training labels only; val labels are not counted.",
         ]
     for dataset in spec["datasets"]:
-        metric = "micro-F1" if F.official_spec(dataset).get("multilabel") else "top-1"
+        metric = (
+            "mean per-label AUROC, selected on val by AUROC"
+            if S.is_cxr(dataset)
+            else ("micro-F1" if F.official_spec(dataset).get("multilabel") else "top-1")
+        )
         lines.append(
             f"\n### {dataset} ({metric}; mean ± sample std (ddof=1) over seeds; 100 % = single fit)\n"
         )
@@ -678,6 +765,22 @@ def tables_markdown(spec: dict, summary: dict, missing: list[dict]) -> str:
                 + f" | {'—' if aulc_low is None else f'{aulc_low:.4f}'}"
                 + f" | {'—' if dt_low is None else f'{dt_low:+.4f}'} |"
             )
+        if S.is_cxr(dataset):
+            lines.append(f"\n100 % with 95 % interval ({S.UNIT_NOTE[dataset]}, {S.N_BOOT:,} resamples); "
+                         "degenerate labels = most labels without a positive in any seed's probe-training "
+                         "draw, scored 0.5 and kept in the mean:\n")  # fmt: skip
+            for m in spec["models"]:
+                row = summary.get(m["name"], {}).get(dataset)
+                if not row:
+                    continue
+                ci = row.get("auroc_ci_100")
+                ci_s = "—" if ci is None else f"{ci['auroc']:.4f} [{ci['ci_lo']:.4f}, {ci['ci_hi']:.4f}]"
+                dv = row.get("delta_vs_teacher", {}).get(1.0)
+                dv_s = "" if not dv or "ci_lo" not in dv else (
+                    f"; vs {row['teacher']} {dv['delta']:+.4f} [{dv['ci_lo']:+.4f}, {dv['ci_hi']:+.4f}]"
+                )  # fmt: skip
+                deg = ", ".join(f"{f:g}: {n}" for f, n in sorted(row.get("degenerate", {}).items()) if n)
+                lines.append(f"- {m['name']}: {ci_s}{dv_s}; degenerate {deg or 'none'}")
     if missing:
         lines.append(f"\n**MISSING cells: {len(missing)}**\n")
         by = {}
@@ -715,7 +818,11 @@ def plot_curves(spec: dict, summary: dict, out_dir: str) -> list[str]:
         ax.set_xticks(fractions)
         ax.set_xticklabels([f"{f:g}" for f in fractions])
         ax.set_xlabel("fraction of train labels (probe)")
-        ax.set_ylabel("micro-F1" if F.official_spec(dataset).get("multilabel") else "top-1")
+        ax.set_ylabel(
+            "mean per-label AUROC"
+            if S.is_cxr(dataset)
+            else ("micro-F1" if F.official_spec(dataset).get("multilabel") else "top-1")
+        )
         ax.set_title(dataset)
         ax.grid(alpha=0.3)
         ax.legend(fontsize=7)
@@ -728,12 +835,28 @@ def plot_curves(spec: dict, summary: dict, out_dir: str) -> list[str]:
 
 
 def report(spec: dict, out_dir: str, accept_thread_share: bool = False) -> str:
+    # a chest X-ray spec's cells live in the store; reporting elsewhere would find none and overwrite the
+    # GEO-Bench summary.json / summary.md in results/matrix
+    for dataset in spec["datasets"]:
+        if S.is_cxr(dataset):
+            from eval.official_tree import require_store
+
+            require_store(dataset, out_dir)
     cells, missing = collect(spec, out_dir, accept_thread_share)
     summary = summarize(spec, cells)
+    pairs = summarize_pairs(spec, cells)
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
-        json.dump({"summary": summary, "missing": missing, "spec": spec}, f, indent=1, default=str)
+        json.dump(
+            {"summary": summary, "pairs": pairs, "missing": missing, "spec": spec}, f, indent=1, default=str
+        )
     md = tables_markdown(spec, summary, missing)
+    if pairs:
+        md += "\n### Paired differences at 100 % (B - A, mean per-label AUROC, 95 % interval)\n\n"
+        md += "".join(
+            f"- {p['dataset']}: {p['b']} - {p['a']} = {p['delta']:+.4f} [{p['ci_lo']:+.4f}, {p['ci_hi']:+.4f}] ({p['unit']})\n"
+            for p in pairs
+        )
     with open(os.path.join(out_dir, "summary.md"), "w") as f:
         f.write(md)
     plots = plot_curves(spec, summary, out_dir)
@@ -756,6 +879,9 @@ def load_spec(path: str) -> dict:
             raise SystemExit(f"{path}: {m['name']} names teacher {m['teacher']!r} which is not a model")
     for d in spec["datasets"]:
         F.official_spec(d)
+    for pr in spec.get("pairs", []):  # [A, B]: paired B - A at 100 % (chest X-ray datasets, design 7.2 / 8.4)
+        if len(pr) != 2 or not all(x in names for x in pr) or pr[0] == pr[1]:
+            raise SystemExit(f"{path}: pair {pr!r} must name two different models of the spec")
     if spec.get("selection", "full-val") not in SELECTIONS:
         raise SystemExit(f"{path}: selection must be one of {SELECTIONS}, got {spec.get('selection')!r}")
     return spec

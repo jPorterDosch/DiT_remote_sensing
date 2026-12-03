@@ -28,7 +28,7 @@ case "$TAG" in
     weak)    [ "${ALIGN_TARGET:-}" = dinov3_vitl16_web ] && [ -z "${SEM_T_WEIGHTS:-}" ] || { echo "FATAL: weak needs ALIGN_TARGET=dinov3_vitl16_web and no SEM_T_WEIGHTS" >&2; exit 1; } ;;
     *) echo "FATAL: TAG=$TAG" >&2; exit 1 ;;
 esac
-for v in STOP_STEP TARGET_SHUFFLE RANK LORA_ALPHA LR ALIGN_WEIGHT T_WEIGHTS K HFLIP CD EXTRA RESUME; do
+for v in STOP_STEP TARGET_SHUFFLE RANK LORA_ALPHA LR ALIGN_WEIGHT T_WEIGHTS K HFLIP CD EXTRA RESUME CORPUS EXTRACT_DATASETS; do
     [ -z "${!v:-}" ] || { echo "FATAL: $v is set in the environment; the reference runs used the defaults" >&2; exit 1; }
 done
 case "$TAG" in web) TEACHER_ROW=dinov3-web ;; weak) TEACHER_ROW=dinov3-vitl16-web ;; *) TEACHER_ROW=dinov3-sat ;; esac

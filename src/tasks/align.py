@@ -464,7 +464,11 @@ def resume_identity(cfg, train_data: dict | None) -> dict:
     step * accumulation microbatches of batch_size rows) or load an optimizer state for another
     schedule, so the checkpoint stores this record and a resume must match it exactly."""
     accum = cfg.gradient_accumulation_steps if cfg.use_gradient_accumulation else 1
+    # The cxr14 corpus block is added only for cxr14 runs: a new key in every record would make
+    # every existing Git-10M checkpoint fail its resume comparison.
+    corpus = {"cxr14": cfg.cxr14.identity()} if cfg.dataset.name == "cxr14" else {}
     return {
+        **corpus,
         "run_name": cfg.make_run_name(),
         "dataset": {"name": cfg.dataset.name, "path": cfg.dataset.path},
         "git10m": cfg.git10m.identity(),

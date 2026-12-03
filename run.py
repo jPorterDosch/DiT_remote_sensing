@@ -25,6 +25,7 @@ from registry import DATASETS, MODELS, TASKS
 from config_types import (
     ALIGN_ARMS,
     AlignConfig,
+    Cxr14Config,
     Git10MConfig,
     NUM_BLOCKS,
     ExtractionMode,
@@ -225,11 +226,18 @@ class RunConfig:
     ## suffix (make_run_name) and is recorded in full in every checkpoint / meta.json.
     align: AlignConfig = field(default_factory=AlignConfig)
     git10m: Git10MConfig = field(default_factory=Git10MConfig)
+    # The ChestX-ray14 training corpus (datasets/cxr14.py); config_hash-blacklisted like git10m.
+    cxr14: Cxr14Config = field(default_factory=Cxr14Config)
 
     def align_hash(self) -> str:
         """8-hex identity of the alignment + corpus settings (the resume path and the checkpoint
-        cadence excluded: a resume must produce the SAME run name)."""
-        payload = to_jsonable({"align": self.align.identity(), "git10m": self.git10m.identity()})
+        cadence excluded: a resume must produce the SAME run name). The cxr14 block enters only
+        for dataset.name == "cxr14", so every existing (Git-10M) run name is unchanged (rule 9)."""
+        payload = {"align": self.align.identity(), "git10m": self.git10m.identity()}
+        # getattr: tests rebuild finished runs' hashes from (align, git10m) alone
+        if getattr(getattr(self, "dataset", None), "name", None) == "cxr14":
+            payload["cxr14"] = self.cxr14.identity()
+        payload = to_jsonable(payload)
         return hashlib.sha1(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[
             :8
         ]
@@ -277,6 +285,7 @@ class RunConfig:
             # +<arm>-<align_hash> suffix of make_run_name.
             "align",
             "git10m",
+            "cxr14",
         }
 
         if self.model.name != "geocore":
@@ -498,6 +507,22 @@ class RunConfig:
                 raise ValueError("dataset.name='git10m' needs git10m.index")
             if self.git10m.holdout_every < 2:
                 raise ValueError("git10m.holdout_every must be >= 2")
+        if (self.cxr14.index or self.cxr14.manifest_dir) and self.dataset.name != "cxr14":
+            raise ValueError(
+                f"cxr14.* settings are only honored by dataset.name='cxr14', got {self.dataset.name!r}"
+            )
+        if self.dataset.name == "cxr14":
+            if self.task not in ("finetune-diffusion", "gen-eval"):
+                raise ValueError(
+                    "dataset.name='cxr14' is a training corpus: task must be 'finetune-diffusion' "
+                    f"(or 'gen-eval', which reads its validation bucket as the FID reference), got {self.task!r}"
+                )
+            if self.task == "finetune-diffusion" and not self.align.arm:
+                raise ValueError(
+                    "dataset.name='cxr14' has no labels here: set align.arm (fm = flow matching only)"
+                )
+            if not self.cxr14.index:
+                raise ValueError("dataset.name='cxr14' needs cxr14.index")
         if (self.freeze_backbone or self.supervised_finetune) and self.task != "finetune-diffusion":
             # Same rule-10 guard: only train_diffusion reads these, but make_run_name stamps
             # +frozen / +sup for every task, so e.g. an extraction would be mislabelled.

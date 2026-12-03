@@ -361,6 +361,10 @@ def run_official(args):
         wb.use_features(p)
     X3, slots = extra.pop("X3", None), extra.pop("slots", None)
     if args.head == "tsweight":
+        if args.dataset in F.OFFICIAL_CXR:
+            raise SystemExit(
+                "--head tsweight selects on micro-F1 / top-1; chest X-ray selects on AUROC (lr head)"
+            )
         Xtr3, Xva3, Xte3 = X3
         correct, pred, sel, table = FU.run_tsweight(
             Xtr3, ytr, Xva3, yva, Xte3, yte, FU.n_outputs(args.dataset, ytr), slots, grid=args.fusion_grid
@@ -379,7 +383,15 @@ def run_official(args):
         wb.log_table("val_selection", [{k: v for k, v in r.items() if k != "curve"} for r in table])
         info = {"selected": sel, **extra_metrics, "conv_warnings": 0, "val_table": table, **extra}
         return {"test": (correct, np.arange(len(yte)))}, info, test_paths, yte
-    correct, pred, sel, table = P.run_official(cands, ytr, yva, yte, c_grid=args.c_grid_t)
+    cxr = args.dataset in F.OFFICIAL_CXR
+    if cxr:  # design 8.4: selected and scored by mean per-label AUROC; a single-class split is an error
+        from eval import cxr_stats as S
+
+        S.check_split_labels(args.dataset, "val", yva)
+        S.check_split_labels(args.dataset, "test", yte)
+    correct, pred, sel, table = P.run_official(
+        cands, ytr, yva, yte, c_grid=args.c_grid_t, select="auroc" if cxr else "metric"
+    )
     for r in table:
         print(
             f"  val {r['candidate']:>9} C={r['C']:<5} score={r['val_acc']:.4f}"
@@ -389,6 +401,8 @@ def run_official(args):
     if "auroc_mean" in sel:  # multi-label: added next to micro-F1, which stays the score and selection metric
         extra_metrics["auroc_mean"] = sel["auroc_mean"]
         sel_line += f"  auroc_mean={sel['auroc_mean']:.4f} ({sel['auroc_n_labels']} labels)"
+        if sel.get("select_metric") == "auroc":
+            sel_line = f"AUROC (selection + score) {sel['auroc_mean']:.4f};  " + sel_line
     print(f"  SELECTED on val: {sel['candidate']}, C={sel['C']} (val {sel['val_acc']:.4f})")
     print(f"  TEST: {sel_line}" + ("" if sel["test_warn"] == 0 else f"  [NOT CONVERGED x{sel['test_warn']}]"))
     wb.log_table("val_selection", table)
@@ -456,6 +470,10 @@ def main(argv=None) -> str:
     # gets a new hash and so a new run name -- it never overwrites the old results file.
     if args.protocol == "official":
         F.official_spec(args.dataset)  # registered in OFFICIAL or OFFICIAL_CXR (rule 16), else SystemExit
+        if args.dataset in F.OFFICIAL_CXR:  # per-image results of patient data stay in the CXR store
+            from eval.official_tree import require_store
+
+            require_store(args.dataset, args.out_dir)
         files = {
             s: sorted(glob.glob(args.features.format(split=s)))
             for s in F.official_spec(args.dataset)["sizes"]

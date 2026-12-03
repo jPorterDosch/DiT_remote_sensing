@@ -314,3 +314,18 @@ class Git10MConfig:
 
     def identity(self) -> dict:
         return dict(self.__dict__)
+
+
+@dataclass
+class Cxr14Config:
+    """Training rows for dataset.name == "cxr14" (dataset.path = the converted ChestX-ray14 arrow dir;
+    datasets/cxr14.py). index: the patient-wise index npz (python -m datasets.cxr14 build-index):
+    its "retained" bucket trains, its "validation" bucket (other patients) is the val set. There is
+    no flip (heart side) and no holdout modulus. manifest_dir: only if the manifest moved since the
+    index was built (the dataset checks its sha256 against the index either way)."""
+
+    index: str = ""
+    manifest_dir: str = ""
+
+    def identity(self) -> dict:
+        return dict(self.__dict__)

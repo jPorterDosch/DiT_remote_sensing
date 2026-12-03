@@ -22,6 +22,11 @@
 #          to that operating point. GUIDANCE=3.5 with CKPT="" scores the pretrained model at its
 #          nominal point as the second reference row; quote which one.
 #
+#   CORPUS  git10m (default, everything above) | cxr14 (design 8.5): the reference is the first N strided
+#          rows of the ChestX-ray14 index's validation bucket (patients never trained on, no flip; N <= 8,744);
+#          HOLDOUT / REF_INDEX do not apply; output under models/cxr14_gen_eval/n<N>_g<GUIDANCE>/;
+#          success line CXR14_GEN_EVAL_OK.
+#
 #   sbatch --export=ALL,CKPT=$STORE/models/git10m/<run>/checkpoints/lora_last_00020000.pt experiments/isaac/git10m/gen_eval.sbatch
 #   sbatch --export=ALL,CKPT="" experiments/isaac/git10m/gen_eval.sbatch        # pretrained reference
 #
@@ -63,8 +68,24 @@ CKPT="${CKPT-unset}"
 [ "$CKPT" != "unset" ] || { echo "FATAL: set CKPT=<run>/checkpoints/lora_last_*.pt or CKPT=\"\" (pretrained) via --export" >&2; exit 1; }
 [ -z "$CKPT" ] || [ -f "$CKPT" ] || { echo "FATAL: $CKPT missing" >&2; exit 1; }
 N="${N:-5000}"
-if [ -z "${HOLDOUT:-}" ]; then [ "$N" -le 656 ] && HOLDOUT=10000 || HOLDOUT=100; fi
 GUIDANCE="${GUIDANCE:-1.0}"
+CORPUS="${CORPUS:-git10m}"
+case "$CORPUS" in git10m|cxr14) ;; *) echo "FATAL: CORPUS=$CORPUS (git10m | cxr14)" >&2; exit 1 ;; esac
+if [ "$CORPUS" = cxr14 ]; then
+    [ -z "${HOLDOUT:-}" ] && [ -z "${REF_INDEX:-}" ] || { echo "FATAL: CORPUS=cxr14: the reference is the validation bucket; unset HOLDOUT / REF_INDEX" >&2; exit 1; }
+    CXR="$STORE/datasets/cxr/chestxray14"
+    ARGS=(--task gen-eval --model.name flux --model.ensemble-size 1
+          --dataset.name cxr14 --dataset.path "$CXR/arrow" --cxr14.index "$CXR/index_v2.npz" --cxr14.manifest-dir "$CXR/manifest_v2"
+          --img-size 224 224 --t 100 --k 28 --guidance-scale "$GUIDANCE" --cd
+          --align.fid-n "$N" --align.gen-n "${GEN_N:-4}" --align.gen-steps 28 --align.fid-subsets 100
+          --num-workers 8 --seed 42 --save-dir "$PROJECT_ROOT/models/cxr14_gen_eval/n${N}_g${GUIDANCE}")
+    [ -n "$CKPT" ] && ARGS+=(--lora-checkpoint "$CKPT")
+    echo "corpus=cxr14 ckpt=${CKPT:-<pretrained>} n=$N guidance=$GUIDANCE args: ${ARGS[*]}"
+    python3 "$PROJECT_ROOT/run.py" "${ARGS[@]}"
+    echo "CXR14_GEN_EVAL_OK"
+    exit 0
+fi
+if [ -z "${HOLDOUT:-}" ]; then [ "$N" -le 656 ] && HOLDOUT=10000 || HOLDOUT=100; fi
 REF_INDEX="${REF_INDEX:-$STORE/git10m/index_retained_cities_unique.npz}"
 [ -f "$REF_INDEX" ] || { echo "FATAL: $REF_INDEX missing" >&2; exit 1; }
 ARROW="$STORE/git10m/arrow"

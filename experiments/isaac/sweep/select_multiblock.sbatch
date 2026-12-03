@@ -31,7 +31,7 @@ set -euo pipefail
 
 DATASET="${DATASET:?submit with --export=ALL,DATASET=<OFFICIAL key>}"
 ARM="${ARM:-flux-oneshot-ens8-mb}"
-OUT_DIR="${OUT_DIR:-results/eval/sweep_mb}"
+OUT_DIR="$(python3 -m eval.official_tree out "$DATASET" "${OUT_DIR:-results/eval/sweep_mb}")"  # CXR: the store
 N_EXPECT="${N_BLOCKS:-14}"
 n="$(compgen -G "$OUT_DIR/sweep-block_${DATASET}_${ARM}-k*_*.npz" | wc -l || true)"
 [ "$n" = "$N_EXPECT" ] || { echo "FATAL: $n block results for $DATASET, expected $N_EXPECT" >&2; exit 1; }

@@ -42,7 +42,7 @@
 #SBATCH --error=logs/%x-%j.out
 
 _dir="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}"
-while [ "$_dir" != "/" ] && [ ! -d "$_dir/.git" ]; do _dir="$(dirname "$_dir")"; done
+while [ "$_dir" != "/" ] && [ ! -e "$_dir/.git" ]; do _dir="$(dirname "$_dir")"; done  # -e: worktrees (.git is a file)
 PROJECT_ROOT="$_dir"
 cd "$PROJECT_ROOT"
 source "$PROJECT_ROOT/experiments/isaac/scratch_env.sh" || exit 1  # caches + models/data/logs on Lustre scratch
@@ -60,17 +60,25 @@ set -euo pipefail
 
 DATASET="${DATASET:?submit with --export=ALL,DATASET=<OFFICIAL key>}"
 SMOKE="${SMOKE:-0}"
+# Chest X-ray datasets: the scratch quota is checked before writing (design 6.4). BLOCKS defaults to the
+# 14-block list below, as for GEO-Bench (the user, 2026-12-01: full block sweep on chest X-ray too,
+# superseding design 8.3's "28 plus one").
+KIND="$(python3 -m eval.official_tree kind "$DATASET")"  # assignment: an unknown dataset stops the job (set -e)
+if [ "$KIND" = cxr ]; then
+    python3 -I experiments/isaac/cxr/quota_guard.py --min-free-gb 200
+fi
 BLOCKS="${BLOCKS:-4-8-12-18-19-24-28-33-38-43-48-54-55-56}"  # hyphen-separated: safe inside sbatch --export
 TS="${TS:-100-180-260-340-420-500-580-740-900}"
 read -r -a BLOCK_LIST <<<"${BLOCKS//-/ }"
 read -r -a T_LIST <<<"${TS//-/ }"
 if [ "$SMOKE" = 1 ]; then
     ENS="${ENS:-2}"
-    SAVE_ROOT="models/smoke_multiblock/${DATASET}"
+    # chest X-ray datasets: under the mode-700 CXR store (eval/official_tree.py); GEO-Bench unchanged
+    SAVE_ROOT="$(python3 -m eval.official_tree out "$DATASET" "models/smoke_multiblock/${DATASET}")"
     rm -rf "$SAVE_ROOT"  # private smoke dir: always start clean so the gate tests THIS code
 else
     ENS="${ENS:-8}"
-    SAVE_ROOT="${SAVE_ROOT:-models/${DATASET}_multiblock_ens${ENS}}"
+    SAVE_ROOT="$(python3 -m eval.official_tree out "$DATASET" "${SAVE_ROOT:-models/${DATASET}_multiblock_ens${ENS}}")"
 fi
 echo "=== multiblock $DATASET t=${T_LIST[*]} blocks=${BLOCK_LIST[*]} ens=$ENS smoke=$SMOKE -> $SAVE_ROOT $(date -Is)"
 
@@ -81,8 +89,8 @@ s = official_spec(sys.argv[1])
 print(s['root'], ','.join(s['sizes']))" "$DATASET")
 DATA="${DATA:-$REG_ROOT}"
 IFS=',' read -r -a SPLIT_LIST <<<"$SPLITS"
-[ -d "$DATA/${SPLIT_LIST[0]}" ] || { echo "FATAL: $DATA missing -- export $DATASET first (eval.export_geobench)" >&2; exit 1; }
-python3 -m eval.export_geobench --task "${DATASET//_/-}" --out "$DATA"  # tree == committed manifest
+[ -d "$DATA/${SPLIT_LIST[0]}" ] || { echo "FATAL: $DATA missing -- export $DATASET first (eval.export_geobench / eval.export_cxr)" >&2; exit 1; }
+python3 -m eval.official_tree verify "$DATASET" "$DATA"  # tree == manifest (GEO-Bench or chest X-ray)
 
 seed_for() { case "$1" in train) echo 42 ;; test) echo 43 ;; val) echo 44 ;; *) echo "FATAL: no seed for split $1" >&2; exit 1 ;; esac; }
 
