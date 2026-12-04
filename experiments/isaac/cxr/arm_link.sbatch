@@ -50,11 +50,30 @@ CKPT="$(grep -E '^\[ckpt\] step [0-9]+ -> .*/ckpt\.pt$' "$LOG" | tail -1 | sed '
 STEP="$(grep -E '^\[ckpt\] step [0-9]+ -> ' "$LOG" | tail -1 | sed -E 's/^\[ckpt\] step ([0-9]+) .*/\1/' || true)"
 echo "segment $SEGMENT timed out at checkpoint step $STEP: resuming from $CKPT" | tee -a "$REC"
 
+# campus-gpu allows 6 submitted jobs per user, and the other arms' segments, curves and generation compete for
+# them: the next segment is retried every 5 min until a deadline inside this job's 3 h (2 h 40 min), then the
+# chain stops loudly. The id is read from stdout only (sbatch prints notices on stderr even on success).
+DEADLINE=$(( $(date +%s) + 160 * 60 ))
+submit() {
+    local out err rc i=0
+    err="$(mktemp)"
+    while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+        i=$((i + 1))
+        rc=0; out="$(sbatch --parsable "$@" 2>"$err")" || rc=$?
+        if [ "$rc" = 0 ] && [[ "$out" =~ ^[0-9]+ ]]; then rm -f "$err"; echo "${out%%;*}"; return 0; fi
+        if grep -q 'QOSMaxSubmitJobPerUserLimit\|job submit limit' "$err"; then
+            echo "submit refused (QOS limit), attempt $i, retry in 5 min" >&2; sleep 300
+        else
+            echo "FATAL: sbatch failed (rc $rc): $(cat "$err") $out" >&2; rm -f "$err"; return 1
+        fi
+    done
+    rm -f "$err"; echo "FATAL: still over the QOS submit limit at the deadline" >&2; return 1
+}
 # shellcheck disable=SC2206  # TRAIN_PART is a flag list
 PART=($TRAIN_PART)
-NEXT="$(sbatch --parsable --nice=6000 "${PART[@]}" --job-name="cxr14-train-$ARM_NAME" \
-    "$EXPORT_ARG,RESUME=$CKPT" experiments/isaac/git10m/train.sbatch)"
-NEXT="${NEXT%%;*}"
+NEXT="$(submit --nice=6000 "${PART[@]}" --job-name="cxr14-train-$ARM_NAME" \
+    "$EXPORT_ARG,RESUME=$CKPT" experiments/isaac/git10m/train.sbatch)" \
+    || { echo "FATAL: next segment not submitted; resume by hand with RESUME=$CKPT" | tee -a "$REC" >&2; exit 1; }
 LINK="$(sbatch --parsable --nice=6000 --dependency="afterany:$NEXT" -p short -q short -t 3:00:00 -c 1 --mem=2G \
     -J "cxr14-link-$ARM_NAME" -o "logs/%x-%j.out" \
     --export=ALL,ARM_NAME="$ARM_NAME",MAX_SEGMENTS="$MAX_SEGMENTS",TRAIN_PART="$TRAIN_PART",BLOCKS="$BLOCKS",ROOT="$ROOT",SEG_JOB="$NEXT",SEGMENT="$((SEGMENT + 1))",EXPORT_FILE="$EXPORT_FILE" \
