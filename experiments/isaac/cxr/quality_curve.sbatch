@@ -22,7 +22,8 @@
 # and <store>/feats/cxr14_curve/<run>/curve_t<TS>.json. Success line CXR_CURVE_OK. Resume-safe: a step
 # whose cache exists is skipped. Cost (estimate, from the remote-sensing rate of ~1,000 images per
 # H100-hour at 9 t x ensemble 8): 9 t x ensemble 1 is ~8x cheaper per image, so ~0.25 H100-hour per
-# step per 2,000 images, and train + val = 4,000 images per step: ~6 H100-hours (more on an A40) for the
+# step per 2,000 images, and train + val = 4,000 images per step: ~6 H100-hours (measured on an A40: 9 steps
+# in ~11 h, so the 24 h limit; a timeout resumes from the cached steps) for the
 # 12 steps of a 20,000-step run.
 # ============================================================================
 #SBATCH --job-name=cxr14-curve
@@ -34,7 +35,7 @@
 #SBATCH --mem=96G
 #SBATCH --qos=campus-gpu
 #SBATCH --partition=campus-gpu-bigmem
-#SBATCH --time=12:00:00
+#SBATCH --time=24:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.out
 

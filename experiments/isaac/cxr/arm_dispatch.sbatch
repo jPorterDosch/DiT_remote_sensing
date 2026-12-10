@@ -71,7 +71,9 @@ submit() {
 CURVE="$(submit --nice=6000 --job-name="cxr14-curve-$ARM_NAME" \
     --export=ALL,RUN_DIR="$RUN_DIR"$SMOKE_ENV experiments/isaac/cxr/quality_curve.sbatch)"
 echo "curve_job=$CURVE" | tee -a "$REC"
-EXTRACT="$(submit --nice=6000 --job-name="cxr14-eval-$ARM_NAME" --array=0-2 \
+# 2 days: ChestX-ray14's 43,596 images x 14 blocks x 9 t x ensemble 8 take ~37 h on an H100 (measured
+# 2026-12-08: train 13.5 h, val 2 h, test ~22 h at 3.05 s/image); extract_ckpt.sbatch's own default is 30 h
+EXTRACT="$(submit --nice=6000 -t 2-00:00:00 --job-name="cxr14-eval-$ARM_NAME" --array=0-2 \
     --export=ALL,CKPT="$CKPT",EXTRACT_DATASETS="chestxray14 chexpert vindr_cxr_kaggle",BLOCKS="$BLOCKS"$SMOKE_ENV \
     experiments/isaac/git10m/extract_ckpt.sbatch)"
 echo "extract_array=$EXTRACT" | tee -a "$REC"
