@@ -2,12 +2,15 @@
     python experiments/figs/paper_figs.py            # -> results/figs/{seg_curves,fid_vs_accuracy_heldout,gen_grid_column}.{png,pdf}
     python experiments/figs/paper_figs.py null trade # -> results/figs/{gen_grid_null_3x4,fid_vs_so2sat,fid_vs_so2sat_mean5}.{png,pdf,json}
     python experiments/figs/paper_figs.py rs         # -> results/figs/gen_grid_rs_prompts.{png,pdf,svg,json}
+    python experiments/figs/paper_figs.py curves     # -> results/figs/label_efficiency.{png,pdf,json} (paper arm names)
+    python experiments/figs/paper_figs.py gap blocks # -> results/figs/{teacher_gap,block_sweep_val}.{png,pdf,json}
 Inputs (every number is read, never typed):
+  $SWEEP_ROOT/sweep-select_<dataset>_flux-oneshot-ens8-mb_<hash>.npz   14-block frozen-FLUX sweep (blocks)
   $STORE/models/prompt_gen_rs/<tag>_<list>_n<N>_<px>px_g<G>_s<steps>/   prompt_gen.py --prompts runs (rs)
   results/seg/phase3_lr/summary.json                       segmentation label-efficiency (mIoU)
   results/matrix/cells/<model>/<dataset>/f1.0_s0.npz       100 %-label test accuracy (mentor_figs.cells)
   results/figs/fid_table.json  (geoheldout_ref)            FID of the FLUX arms vs the held-out reference
-  $STORE/baselines/dsat_samples/null_n5000/gen_metrics_geoheldout.json   DiffusionSat FID, same reference
+  $S/baselines/dsat_samples/null_v2_s100_g1.0_n5000/gen_metrics_geoheldout.json   DiffusionSat FID, same reference
   SatDiFuser Table 2 (arXiv 2503.07890 v2; their protocol, 100 % labels, trained fuser + linear head)
   models/git10m_gen_eval/n5000_h100_g1.0/<hash>/samples/NNNNN.png        fixed-seed samples per arm
 """
@@ -27,12 +30,14 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mentor_figs import DATASETS, MODELS, cells  # noqa: E402  (chdir's to the repo root)
+from mentor_figs import DATASETS, EXCLUDE, MODELS, cells  # noqa: E402  (chdir's to the repo root)
 
 OUT = "results/figs"
 STORE = "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing"
 GEN_EVAL_ROOT = f"{STORE}/models/git10m_gen_eval/n5000_h100_g1.0"
-DSAT_NULL = "/lustre/isaac24/scratch/jdosch1/baselines/dsat_samples/null_n5000"
+# DiffusionSat null prompt, DDIM 100 steps, guidance 1.0 (job 6590431): step-matched to the native row.
+# The 20-step run `null_n5000` (79.4 / 55.4) was the paper row until 2026-11-13 and is supplement only.
+DSAT_NULL = "/lustre/isaac24/scratch/jdosch1/baselines/dsat_samples/null_v2_s100_g1.0_n5000"
 REAL_REF = f"{STORE}/git10m/fid_ref_geoheldout_n5000"
 # SatDiFuser Table 2, classification, top-1 / micro-F1 (%), columns ben / bk / es / fn / pv / s2s; their
 # protocol: full labelled train split, trained fuser + linear head, flip / jitter augmentation.
@@ -168,6 +173,341 @@ def _key(pf: dict, f: float) -> str:
     raise KeyError(f)
 
 
+# ---------------------------------------------------------------- 1b. classification label-efficiency curves
+CURVE_FRACTIONS = [0.01, 0.05, 0.1, 0.25, 1.0]
+CURVE_TITLES = {
+    "m_eurosat": "EuroSAT",
+    "m_brick_kiln": "Brick Kiln",
+    "m_pv4ger": "PV4GER",
+    "m_so2sat": "So2Sat",
+    "m_forestnet": "ForestNet",
+    "m_bigearthnet": "BigEarthNet",
+}
+CURVE_NAMES = {  # matrix model -> the paper's name for the arm; colours and line styles stay those of MODELS
+    "dinov3-web": "DINOv3-Web",
+    "dinov3-sat": "DINOv3-Sat (teacher)",
+    "flux-pretrained": "Frozen FLUX, best block",
+    "flux-pretrained-k28": "Frozen FLUX (block 28)",
+    "flux-fm": "FM-only",
+    "flux-naive": "Joint",
+    "flux-proj": "TGFS",
+    "flux-proj-shufbatch": "Shuffled-teacher control",
+}
+
+
+def fig_label_efficiency(name="label_efficiency", models=None):
+    """The six classification panels of mentor_figs.fig_curves (same matrix cells, same refusal of a
+    partially finished arm, same EXCLUDE list) in the paper's style and with the paper's arm names.
+    Stricter than the mentor figure: an arm with no cells, or without all five label fractions, stops
+    the figure unless the (model, dataset) pair is in EXCLUDE. Writes <name>.json with every plotted value."""
+    models = tuple(models or CURVE_NAMES)
+    unknown = [m for m in models if m not in CURVE_NAMES]
+    if unknown:
+        raise SystemExit(f"curves: no paper name for {unknown}; known: {sorted(CURVE_NAMES)}")
+    fig, axes = plt.subplots(2, 3, figsize=(7.0, 4.3))
+    handles, values, skipped = {}, [], []
+    for ax, ds in zip(axes.ravel(), DATASETS):
+        for m in models:
+            _, col, ls = MODELS[m]
+            if (m, ds) in EXCLUDE:
+                skipped.append((m, ds))
+                continue
+            c = cells(m, ds)
+            if sorted(c) != CURVE_FRACTIONS:
+                raise SystemExit(
+                    f"curves: {m} {ds} has fractions {sorted(c)}, the protocol has {CURVE_FRACTIONS}"
+                )
+            mu = [float(np.mean(c[f])) for f in CURVE_FRACTIONS]
+            sd = [float(np.std(c[f], ddof=1)) if len(c[f]) > 1 else 0.0 for f in CURVE_FRACTIONS]
+            h = ax.errorbar(
+                CURVE_FRACTIONS,
+                mu,
+                yerr=sd,
+                label=CURVE_NAMES[m],
+                color=col,
+                ls=ls,
+                marker="o",
+                ms=2.5,
+                capsize=1.5,
+                lw=1,
+            )
+            handles.setdefault(m, h)
+            values += [
+                {"model": m, "dataset": ds, "fraction": f, "mean": a, "std": s, "n": len(c[f])}
+                for f, a, s in zip(CURVE_FRACTIONS, mu, sd)
+            ]
+        ax.set_xscale("log")
+        ax.set_xticks(CURVE_FRACTIONS)
+        ax.set_xticklabels(["1", "5", "10", "25", "100"], fontsize=5.5)
+        ax.set_xticks([], minor=True)
+        ax.set_title(CURVE_TITLES[ds])
+        ax.grid(alpha=0.3)
+    for ax in axes[1]:
+        ax.set_xlabel("labelled fraction of the train split (%)")
+    axes[0, 0].set_ylabel("test accuracy (%)")
+    axes[1, 0].set_ylabel("test accuracy (%)")
+    axes[1, 2].set_ylabel("test micro-F1 (%)")
+    fig.legend(
+        [handles[m] for m in models if m in handles],
+        [CURVE_NAMES[m] for m in models if m in handles],
+        loc="lower center",
+        ncol=4,
+        bbox_to_anchor=(0.5, 0.0),
+        frameon=False,
+    )
+    fig.suptitle(
+        "Label efficiency, GEO-Bench test, linear probe, mean $\\pm$ std over 3 label-subset seeds (100 %: 1 fit)",
+        fontsize=7,
+    )
+    fig.tight_layout(rect=(0, 0.09, 1, 1))
+    assert_labels_fit(fig, name)
+    save(fig, name)
+    out = f"{OUT}/{name}_notitle.json" if os.environ.get("NOTITLE") else f"{OUT}/{name}.json"
+    json.dump(
+        {
+            "source": "results/matrix/cells/<model>/<dataset>/f<fraction>_s<seed>.npz, key score, x100",
+            "std": "sample std (ddof=1) over the label-subset seeds; 0 where n = 1",
+            "names": {m: CURVE_NAMES[m] for m in models},
+            "not_plotted": [{"model": m, "dataset": ds, "why": "mentor_figs.EXCLUDE"} for m, ds in skipped],
+            "values": values,
+        },
+        open(out, "w"),
+        indent=1,
+    )
+    for m, ds in skipped:
+        print(f"curves: NOT plotted (EXCLUDE): {CURVE_NAMES[m]} on {CURVE_TITLES[ds]}")
+    print(f"-> {out}")
+
+
+# ---------------------------------------------------------------- 1c. teacher gap closed
+GAP_ARMS = ("flux-fm", "flux-naive", "flux-proj")
+GAP_FROZEN, GAP_TEACHER = "flux-pretrained-k28", "dinov3-sat"
+GAP_MIN_LEAD = 1.0  # points the teacher must lead the frozen backbone by, for the ratio to be reported
+GAP_PANELS = (("low", "Low-label mean (1, 5, 10, 25 %)"), ("full", "100 % labels"))
+
+
+def gap_closed(arm: float, frozen: float, teacher: float, min_lead: float = GAP_MIN_LEAD) -> float | None:
+    """(arm - frozen) / (teacher - frozen): the share of the teacher's lead over the frozen backbone that the
+    adapted arm recovers. None when the teacher leads by less than `min_lead` points (or trails): the ratio
+    then divides by evaluation noise, or changes sign, and is not a share of anything."""
+    if not np.isfinite([arm, frozen, teacher]).all():
+        raise SystemExit(f"gap: non-finite input arm={arm} frozen={frozen} teacher={teacher}")
+    lead = teacher - frozen
+    return None if lead < min_lead else float((arm - frozen) / lead)
+
+
+def _budget_stat(model: str, dataset: str, panel: str) -> float:
+    c = cells(model, dataset)
+    if sorted(c) != CURVE_FRACTIONS:
+        raise SystemExit(
+            f"gap: {model} {dataset} has fractions {sorted(c)}, the protocol has {CURVE_FRACTIONS}"
+        )
+    if panel == "full":
+        return float(np.mean(c[1.0]))
+    return float(np.mean([np.mean(c[f]) for f in CURVE_FRACTIONS if f < 1.0]))
+
+
+def fig_teacher_gap(name="teacher_gap"):
+    """mentor_figs.fig_gap_closed in the paper's style and arm names: per task, the share of the DINOv3-Sat
+    lead over frozen FLUX (block 28) that each adapted arm recovers, at the low-label mean and at 100 %
+    labels. A task where the teacher leads by under GAP_MIN_LEAD points gets no bars. Writes <name>.json."""
+    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.4), sharey=True)
+    w, values, handles = 0.26, [], {}
+    for ax, (panel, title) in zip(axes, GAP_PANELS):
+        for j, ds in enumerate(DATASETS):
+            fz, t = _budget_stat(GAP_FROZEN, ds, panel), _budget_stat(GAP_TEACHER, ds, panel)
+            row = {
+                "panel": panel,
+                "dataset": ds,
+                "frozen": fz,
+                "teacher": t,
+                "teacher_lead": t - fz,
+                "arms": {},
+            }
+            for i, arm in enumerate(GAP_ARMS):
+                a = _budget_stat(arm, ds, panel)
+                g = gap_closed(a, fz, t)
+                row["arms"][arm] = {"score": a, "gap_closed": g}
+                if g is not None:
+                    h = ax.bar(j + (i - 1) * w, g, w * 0.92, color=MODELS[arm][1])
+                    handles.setdefault(arm, h)
+            if all(v["gap_closed"] is None for v in row["arms"].values()):
+                ax.text(j, 0.06, "n/a", ha="center", va="bottom", fontsize=6, color="0.35")
+            values.append(row)
+        ax.axhline(1.0, color="k", ls="--", lw=0.7)
+        ax.axhline(0.0, color="k", lw=0.7)
+        ax.set_xticks(range(len(DATASETS)))
+        ax.set_xticklabels([CURVE_TITLES[d] for d in DATASETS])
+        ax.set_title(title)
+        ax.grid(axis="y", alpha=0.3)
+        ax.set_axisbelow(True)
+    axes[0].set_ylabel("share of teacher lead recovered")
+    fig.legend(
+        [handles[a] for a in GAP_ARMS],
+        [CURVE_NAMES[a] for a in GAP_ARMS],
+        loc="lower center",
+        ncol=3,
+        bbox_to_anchor=(0.5, 0.0),
+        frameon=False,
+    )
+    fig.suptitle(
+        "Share of the DINOv3-Sat lead over frozen FLUX (block 28) recovered by each adapted arm, GEO-Bench test",
+        fontsize=7,
+    )
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    assert_labels_fit(fig, name)
+    save(fig, name)
+    out = f"{OUT}/{name}_notitle.json" if os.environ.get("NOTITLE") else f"{OUT}/{name}.json"
+    json.dump(
+        {
+            "source": "results/matrix/cells/<model>/<dataset>/f<fraction>_s<seed>.npz, key score, x100",
+            "statistic": "(arm - frozen) / (teacher - frozen); low = mean over 1/5/10/25 % of the 3-seed means, full = the 100 % cell",
+            "frozen": GAP_FROZEN,
+            "teacher": GAP_TEACHER,
+            "min_teacher_lead_points": GAP_MIN_LEAD,
+            "names": {a: CURVE_NAMES[a] for a in GAP_ARMS},
+            "values": values,
+        },
+        open(out, "w"),
+        indent=1,
+    )
+    for row in values:
+        if all(v["gap_closed"] is None for v in row["arms"].values()):
+            print(
+                f"gap: n/a {row['panel']} {CURVE_TITLES[row['dataset']]}: teacher lead {row['teacher_lead']:+.6f} points"
+            )
+    print(f"-> {out}")
+
+
+# ---------------------------------------------------------------- 1d. 14-block frozen-FLUX sweep (validation heatmap)
+# The sweep-select files live in the main checkout (tasks/sweep, frozen FLUX.1-dev, ONESHOT, ensemble 8).
+SWEEP_ROOT = os.environ.get(
+    "SWEEP_ROOT", "/nfs/home/jdosch1/COSC424/DiT_remote_sensing/results/eval/sweep_mb"
+)
+SWEEP_BLOCKS = [4, 8, 12, 18, 19, 24, 28, 33, 38, 43, 48, 54, 55, 56]
+SWEEP_T = [100, 180, 260, 340, 420, 500, 580, 740, 900]
+SWEEP_CANDIDATES = [f"t{t}" for t in SWEEP_T] + ["concat9t"]
+SWEEP_SPAN = 10.0  # points below each panel's maximum at which the colour scale saturates
+PAPER_BLOCK = 28
+
+
+def sweep_grid(rows: list[dict], blocks=SWEEP_BLOCKS, candidates=SWEEP_CANDIDATES) -> tuple[np.ndarray, int]:
+    """Validation score x100 as [block, candidate], each cell the best over the C grid (what the sweep's
+    selection maximises). Refuses an unknown block or candidate, a duplicated (block, candidate, C) row,
+    a missing cell and cells fitted on different C grids. Returns (grid, number of C values)."""
+    by: dict[tuple, dict[float, float]] = {}
+    for r in rows:
+        key = (int(r["k"]), r["candidate"])
+        if key[0] not in blocks or key[1] not in candidates:
+            raise SystemExit(f"sweep: unexpected cell block {key[0]} candidate {key[1]}")
+        if float(r["C"]) in by.setdefault(key, {}):
+            raise SystemExit(f"sweep: duplicate row block {key[0]} candidate {key[1]} C {r['C']}")
+        by[key][float(r["C"])] = 100.0 * float(r["val_acc"])
+    grid = np.full((len(blocks), len(candidates)), np.nan)
+    cs = None
+    for i, k in enumerate(blocks):
+        for j, cand in enumerate(candidates):
+            cell = by.get((k, cand))
+            if not cell:
+                raise SystemExit(f"sweep: no rows for block {k} candidate {cand}")
+            if cs is None:
+                cs = sorted(cell)
+            if sorted(cell) != cs:
+                raise SystemExit(f"sweep: block {k} candidate {cand} has C grid {sorted(cell)}, others {cs}")
+            grid[i, j] = max(cell.values())
+    return grid, len(cs)
+
+
+def sweep_file(dataset: str, root: str | None = None) -> str:
+    hits = sorted(glob.glob(f"{root or SWEEP_ROOT}/sweep-select_{dataset}_flux-oneshot-ens8-mb_*.npz"))
+    if len(hits) != 1:
+        raise SystemExit(
+            f"sweep: {dataset}: expected one sweep-select file under {root or SWEEP_ROOT}, found {hits}"
+        )
+    return hits[0]
+
+
+def fig_block_sweep(name="block_sweep_val", root: str | None = None):
+    """Frozen FLUX, full-label linear probes: validation score of every (block, timestep) cell of the 14-block
+    sweep, best over C, one panel per task. The boxed cell is the one the sweep selected (its argmax); the
+    bold row is block 28, the block the paper fixes. Validation numbers only: the test split is read once,
+    for the selected cell, and is reported in the table, not here. Writes <name>.json with every grid."""
+    fig, axes = plt.subplots(2, 3, figsize=(7.0, 5.6))
+    record = []
+    for ax, ds in zip(axes.ravel(), DATASETS):
+        path = sweep_file(ds, root)
+        z = np.load(path, allow_pickle=True)
+        info, rows = json.loads(str(z["info"])), json.loads(str(z["val_grid"]))
+        grid, n_c = sweep_grid(rows)
+        sel = info["selected"]
+        si, sj = SWEEP_BLOCKS.index(int(sel["k"])), SWEEP_CANDIDATES.index(sel["candidate"])
+        top = float(grid.max())
+        if abs(grid[si, sj] - 100.0 * sel["val_acc"]) > 1e-9 or abs(grid[si, sj] - top) > 1e-9:
+            raise SystemExit(
+                f"sweep: {ds}: recorded selection (block {sel['k']}, {sel['candidate']}, val {sel['val_acc']}) "
+                f"is not the grid maximum {top}"
+            )
+        lo = top - SWEEP_SPAN
+        ax.imshow(grid, cmap="Blues", vmin=lo, vmax=top, aspect="auto")
+        for i in range(grid.shape[0]):
+            for j in range(grid.shape[1]):
+                dark = (grid[i, j] - lo) / SWEEP_SPAN > 0.55
+                ax.text(
+                    j,
+                    i,
+                    f"{grid[i, j]:.1f}",
+                    ha="center",
+                    va="center",
+                    fontsize=4.2,
+                    color="white" if dark else "0.15",
+                )
+        ax.add_patch(plt.Rectangle((sj - 0.5, si - 0.5), 1, 1, fill=False, edgecolor="#d95f02", lw=1.3))
+        ax.set_xticks(range(len(SWEEP_CANDIDATES)))
+        ax.set_xticklabels([str(t) for t in SWEEP_T] + ["all"], fontsize=5)
+        ax.set_yticks(range(len(SWEEP_BLOCKS)))
+        ax.set_yticklabels([str(k) for k in SWEEP_BLOCKS], fontsize=5)
+        ax.get_yticklabels()[SWEEP_BLOCKS.index(PAPER_BLOCK)].set_fontweight("bold")
+        ax.tick_params(length=0)
+        where = "all timesteps" if sel["candidate"] == "concat9t" else f"t = {sel['candidate'][1:]}"
+        ax.set_title(f"{CURVE_TITLES[ds]}: block {sel['k']}, {where}")
+        record.append(
+            {
+                "dataset": ds,
+                "file": path,
+                "selected": sel,
+                "n_C": n_c,
+                "blocks": SWEEP_BLOCKS,
+                "candidates": SWEEP_CANDIDATES,
+                "val_best_over_C": grid.tolist(),
+                "best_per_block": grid.max(axis=1).tolist(),
+            }
+        )
+    for ax in axes[1]:
+        ax.set_xlabel("timestep (all: nine timesteps concatenated)")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("transformer block")
+    fig.suptitle(
+        "Frozen FLUX, 14-block sweep: validation score (%) per block and timestep, best over C; box: selected cell",
+        fontsize=7,
+    )
+    fig.tight_layout()
+    assert_labels_fit(fig, name)
+    save(fig, name)
+    out = f"{OUT}/{name}_notitle.json" if os.environ.get("NOTITLE") else f"{OUT}/{name}.json"
+    json.dump(
+        {
+            "source": f"{root or SWEEP_ROOT}/sweep-select_<dataset>_flux-oneshot-ens8-mb_<hash>.npz, key val_grid",
+            "value": "validation score x100 (top-1; micro-F1 for m_bigearthnet), maximum over the C grid",
+            "colour_scale": f"per panel, saturating {SWEEP_SPAN:g} points below the panel maximum",
+            "paper_block": PAPER_BLOCK,
+            "panels": record,
+        },
+        open(out, "w"),
+        indent=1,
+    )
+    print(f"-> {out}")
+
+
 # ---------------------------------------------------------------- 2. FID (held-out) vs accuracy, with DiffusionSat
 SINGLE5 = [d for d in DATASETS if d != "m_bigearthnet"]
 ARMS = {  # label -> (matrix model, label, color, marker, training-run name whose gen-eval dir holds the FID)
@@ -296,7 +636,7 @@ def fig_fid_vs_acc_heldout():
         if arm not in seen:
             seen.add(arm)
             handles.append(Line2D([], [], marker="o", color=col, ls="", markersize=4.5, label=arm))
-    # DiffusionSat: generation measured here (null prompt, g = 1.0, same reference); representation from
+    # DiffusionSat: generation measured here (null prompt, DDIM 100 steps, g = 1.0, same reference); representation from
     # SatDiFuser Table 2 (their protocol): gw 81.9 / MoE 82.1 mean over the 5 tasks, plotted as one point.
     fid = float(dsat["fid"])
     ys = {cfg: float(np.mean([SATDIFUSER_T2[cfg][d] for d in SINGLE5])) for cfg in ("gw", "moe")}
@@ -483,7 +823,8 @@ def fig_gen_grid(idx=(0, 1, 2, 3, 4, 5)):
             labelpad=4,
         )
     # caption text, not in the figure: FLUX rows share the latent seed per column (seeds 1000-1005), 224 px,
-    # g = 1.0, 28 steps; DiffusionSat 512 px resized to 224; FID vs the geo-held-out reference.
+    # g = 1.0, 28 steps; DiffusionSat null prompt, DDIM 100 steps, g = 1.0, 512 px resized to 224; FID vs the
+    # geo-held-out reference.
     save(
         fig, "gen_grid_column", svg=True, dpi=600
     )  # 600 dpi: ~300 px per 0.5 in tile, above the 224 px source
@@ -512,6 +853,14 @@ TRADE_ARMS = {  # key -> (matrix model, arm, adaptation seed, training-run subst
     "proj s42": ("flux-proj", "proj", 42, "git10m_flux_ca8e6ce7+42+proj-ffcd7963"),
     "proj s43": ("flux-proj-s43", "proj", 43, "git10m_flux_ca8e6ce7+43+proj-ffcd7963"),
 }
+# Supplement-only arms of the null grid: the projected joint run with the semantic loss restricted to a noise band
+# (align.sem_t_weights; lo = t 100, 180; hi = t 580-900). Kept OUT of TRADE_ARMS / TRADE_STYLE on purpose:
+# fig_fid_vs_so2sat iterates those, and these arms must not appear in the trade-off figure or its legend.
+GRID_ARMS = {  # same tuple as TRADE_ARMS
+    "semt-lo s42": ("flux-proj-semt-lo", "semt-lo", 42, "git10m_flux_ca8e6ce7+42+proj-0f0ef65b"),
+    "semt-hi s42": ("flux-proj-semt-hi", "semt-hi", 42, "git10m_flux_ca8e6ce7+42+proj-2d4482ff"),
+}
+GRID_LABEL = {"semt-lo": "Low-noise only", "semt-hi": "High-noise only"}  # arm -> column title
 # The seed-43 FM-only checkpoint is the damaged run of OUTLINE section 4.5 (So2Sat collapses); seed 44 is its
 # rerun. Both are plotted: 43 because the figure must not hide it, 44 so the reader sees it is one run, not the arm.
 UNSTABLE = {"fm s43": "FM-only seed 43\n(unstable checkpoint)"}
@@ -633,7 +982,7 @@ def assert_labels_fit(fig, name: str, tol: float = 1.0) -> int:
 
 
 def trade_arm(key: str) -> dict:
-    model, arm, seed, run = TRADE_ARMS[key]
+    model, arm, seed, run = TRADE_ARMS[key] if key in TRADE_ARMS else GRID_ARMS[key]
     d = gen_run_dir(run)
     gen, held = json.load(open(f"{d}/gen_metrics.json")), json.load(open(f"{d}/gen_metrics_geoheldout.json"))
     if abs(held["fid_train_overlap_ref"] - gen["fid"]) > 1e-9:
@@ -653,12 +1002,20 @@ def trade_arm(key: str) -> dict:
 
 
 def fig_null_grid(
-    keys=("pretrained", "fm s42", "sem s42", "naive s42"), idx=(0, 4, 8), name="gen_grid_null_3x4"
+    keys=("pretrained", "fm s42", "sem s42", "naive s42"),
+    idx=(0, 4, 8),
+    name="gen_grid_null_3x4",
+    labels=None,
 ):
     """Null-prompt samples, rows = initial-noise draw, columns = arm: every tile of a row starts from the
     same noise. idx are sample file indices; file i is position i % gen_n of the batch seeded seeds[i // gen_n],
-    so the default (0, 4, 8) is the first image of the first three seeds (fixed, not picked by looking)."""
+    so the default (0, 4, 8) is the first image of the first three seeds (fixed, not picked by looking).
+    labels maps an arm name to a column title for this figure only (the other figures keep TRADE_STYLE)."""
+    labels = dict(labels or {})
     arms = [trade_arm(k) for k in keys]
+    unused = sorted(set(labels) - {a["arm"] for a in arms})
+    if unused:
+        raise SystemExit(f"{name}: label override for arms not in the figure: {unused}")
     ref = assert_same_sampling({a["key"]: a["identity"] for a in arms})
     gen_n, hw = ref["sampler"]["gen_n"], tuple(ref["sample_hw"])
     tile = 0.85
@@ -673,8 +1030,12 @@ def fig_null_grid(
         sub = (
             f"s{a['seed']}, " if a["seed"] else ""
         )  # s = adaptation seed (rows are the sampling-noise seeds)
+        label = labels.get(a["arm"]) or (
+            TRADE_STYLE[a["arm"]][0] if a["arm"] in TRADE_STYLE else GRID_LABEL[a["arm"]]
+        )
+        a["label"] = label
         axes[0, c].set_title(
-            f"{TRADE_STYLE[a['arm']][0]}\n{sub}FID {a['fid_heldout']:.1f}",
+            f"{label}\n{sub}FID {a['fid_heldout']:.1f}",
             fontsize=5.5,
             pad=2,
             linespacing=1.15,
@@ -705,7 +1066,15 @@ def fig_null_grid(
             "columns": [
                 {
                     k: a[k]
-                    for k in ("key", "arm", "seed", "gen_eval_dir", "fid_heldout", "fid_train_overlap_ref")
+                    for k in (
+                        "key",
+                        "arm",
+                        "label",
+                        "seed",
+                        "gen_eval_dir",
+                        "fid_heldout",
+                        "fid_train_overlap_ref",
+                    )
                 }
                 for a in arms
             ],
@@ -794,10 +1163,18 @@ def fig_prompt_grid(
     run: str = "",
     wrap: int = 72,
     n_boot: int = 10000,
+    labels=None,
 ):
     """idx: prompt indices to show; default = the entries flagged "figure": true in the prompt list (fixed in
-    the list before sampling, not picked by looking); "all" = every prompt (supplement)."""
+    the list before sampling, not picked by looking); "all" = every prompt (supplement).
+    labels maps an arm name to a column title for this figure only (as in fig_null_grid)."""
+    labels = dict(labels or {})
     arms = [prompt_arm(k, root, run) for k in keys]
+    unused = sorted(set(labels) - {a["arm"] for a in arms})
+    if unused:
+        raise SystemExit(f"{name}: label override for arms not in the figure: {unused}")
+    for a in arms:
+        a["label"] = labels.get(a["arm"]) or TRADE_STYLE[a["arm"]][0]
     ref = assert_same_prompt_sampling({a["key"]: a["identity"] for a in arms})
     prompts, px = arms[0]["prompts"], ref["img_size"]
     if idx is None:
@@ -828,9 +1205,7 @@ def fig_prompt_grid(
     for c, a in enumerate(arms):
         ax = fig.add_subplot(gs[0, c])
         ax.axis("off")
-        ax.text(
-            0.5, 0.5, TRADE_STYLE[a["arm"]][0], ha="center", va="center", fontsize=6, transform=ax.transAxes
-        )
+        ax.text(0.5, 0.5, a["label"], ha="center", va="center", fontsize=6, transform=ax.transAxes)
     for r, i in enumerate(idx):
         ax = fig.add_subplot(gs[1 + 2 * r, :])
         ax.axis("off")
@@ -870,6 +1245,7 @@ def fig_prompt_grid(
             {
                 "key": a["key"],
                 "arm": a["arm"],
+                "label": a["label"],
                 "seed": a["seed"],
                 "dir": a["dir"],
                 "ckpt": a["ckpt"],
@@ -1029,6 +1405,19 @@ if __name__ == "__main__":
     which = sys.argv[1:] or ["seg", "fid", "gen"]
     if "seg" in which:
         fig_seg_curves()
+    if "curves" in which:
+        # CURVE_MODELS="dinov3-web,dinov3-sat,flux-pretrained-k28,flux-proj" plots a subset;
+        # CURVE_NAME names the files (default label_efficiency)
+        kw = {}
+        if os.environ.get("CURVE_MODELS"):
+            kw["models"] = tuple(k.strip() for k in os.environ["CURVE_MODELS"].split(","))
+        if os.environ.get("CURVE_NAME"):
+            kw["name"] = os.environ["CURVE_NAME"]
+        fig_label_efficiency(**kw)
+    if "gap" in which:
+        fig_teacher_gap()
+    if "blocks" in which:
+        fig_block_sweep()
     if "fid" in which:
         fig_fid_vs_acc_heldout()
     if "coh" in which:
@@ -1045,8 +1434,11 @@ if __name__ == "__main__":
         fig_gen_grid()
     if (
         "null" in which
-    ):  # NULL_ARMS="pretrained,fm s42,naive s42,proj s42" NULL_IDX=0,4,8 NULL_NAME=... override the layout
+    ):  # NULL_ARMS="pretrained,fm s42,naive s42,proj s42" NULL_IDX=0,4,8 NULL_NAME=... override the layout;
+        # NULL_LABELS="proj=TGFS" retitles a column (arm=title, comma-separated)
         kw = {}
+        if os.environ.get("NULL_LABELS"):
+            kw["labels"] = dict(p.strip().split("=", 1) for p in os.environ["NULL_LABELS"].split(","))
         if os.environ.get("NULL_ARMS"):
             kw["keys"] = tuple(k.strip() for k in os.environ["NULL_ARMS"].split(","))
         if os.environ.get("NULL_IDX"):
@@ -1059,7 +1451,10 @@ if __name__ == "__main__":
     if (
         "rs" in which
     ):  # RS_ARMS="pretrained,fm s42,sem s42,naive s42,proj s42" RS_IDX=0,7,13 | all  RS_NAME=...  RS_ROOT=<dir>  RS_RUN=<dir-name substring>
+        # RS_LABELS="proj=TGFS" retitles a column (arm=title, comma-separated)
         kw = {}
+        if os.environ.get("RS_LABELS"):
+            kw["labels"] = dict(p.strip().split("=", 1) for p in os.environ["RS_LABELS"].split(","))
         if os.environ.get("RS_ARMS"):
             kw["keys"] = tuple(k.strip() for k in os.environ["RS_ARMS"].split(","))
         if os.environ.get("RS_IDX"):

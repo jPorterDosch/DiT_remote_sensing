@@ -57,7 +57,11 @@ ARM="${ARM:-$DEF_ARM}"
 OUT_DIR="$(python3 -m eval.official_tree out "$DATASET" "${OUT_DIR:-results/eval/sweep_mb}")"
 # C grid: the WIDE grid by default (protocols.C_GRID_WIDE, 1e-6..1; 2026-10-07). WIDE_C=0 runs
 # the legacy 3-C grid. Passed as a flag, not a comma list: commas would split sbatch --export.
-C_ARGS=(--c-grid wide)  # protocols.C_GRID_WIDE
+# C_GRID (2026-11-18): any other grid, as the alias or a comma list, e.g. the nine values of
+# eval/matrix_specs/phase1.json. Set it in the submitting shell's environment
+# (`C_GRID=1e-6,...,100 sbatch --export=ALL,DATASET=...`), never inside the --export list.
+# Give such a sweep an OUT_DIR of its own: select refuses blocks run with different grids.
+C_ARGS=(--c-grid "${C_GRID:-wide}")  # default: protocols.C_GRID_WIDE
 [ "${WIDE_C:-1}" = 1 ] || C_ARGS=()
 [ "$HEAD" = tsweight ] && C_ARGS=(--head tsweight)  # replaces the C grid (block AND done-status)
 read -r -a BLOCK_LIST <<<"${BLOCKS//-/ }"
