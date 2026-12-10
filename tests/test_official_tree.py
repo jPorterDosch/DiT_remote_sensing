@@ -124,3 +124,36 @@ def test_store_guard_leaves_non_registry_datasets_alone(store, tmp_path):
     which are in neither registry; the store guard must pass them, not raise."""
     for ds in ("resisc45", "eurosat", "spair", "m_eurosat"):
         OT.require_store(ds, str(tmp_path / "anywhere"))
+
+
+def test_cxr_verify_marker_skips_the_decode_only_while_the_tree_is_unchanged(tmp_path, monkeypatch):
+    """The marker lets a later check pass on file metadata alone; a changed file (or manifest) runs the
+    full decode again, which then fails on a changed pixel (rule 6: the shortcut must not hide a change)."""
+    import os as _os
+
+    from eval import export_cxr as X
+
+    root = tmp_path / "tree"
+    _tree(root)
+    spec = {"sizes": {"train": 3, "val": 3, "test": 3}, "root": str(root), "classes": lambda: ["A", "B"],
+            "multilabel": True}  # fmt: skip
+    monkeypatch.setitem(F.OFFICIAL_CXR, "chestxray14", spec)
+    man = tmp_path / "manifest.json"
+    monkeypatch.setattr(F, "cxr_manifest_path", lambda k: str(man))
+    man.write_text(json.dumps(export_geobench.tree_manifest("chestxray14", str(root), ["A", "B"])))
+    OT.verify("chestxray14", str(root))  # full decode, writes the marker
+    assert (root / ".verified.json").exists()
+    calls = []
+    real = X._tree_manifest
+    monkeypatch.setattr(X, "_tree_manifest", lambda *a, **k: calls.append(1) or real(*a, **k))
+    OT.verify("chestxray14", str(root))
+    assert calls == []  # unchanged tree: no decode
+    p = root / "test" / "test_1.png"
+    px = np.asarray(Image.open(p)).copy()
+    px[0, 0, 0] ^= 1
+    Image.fromarray(px).save(p)
+    st = _os.stat(p)
+    _os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))  # a new mtime, as any rewrite gives
+    with pytest.raises(SystemExit, match="differs from the manifest"):
+        OT.verify("chestxray14", str(root))
+    assert calls == [1]  # the changed tree was decoded again

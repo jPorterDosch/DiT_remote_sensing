@@ -21,6 +21,8 @@ SAVE_ROOT / OUT override cannot move restricted features elsewhere.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import stat
 import sys
@@ -53,9 +55,46 @@ def verify(dataset: str, root: str) -> None:
         return
     from eval import export_cxr as X
 
+    # The full check decodes every image (about an hour for ChestX-ray14's 43,596 on one core) while the
+    # GPU of the job that calls it idles (ISAAC warns at 60 min, cancels at 120). After a full PASS, a
+    # marker records the manifest file's sha256 and a sha256 over every tree file's (path, size, mtime_ns);
+    # a later check with both unchanged passes on metadata alone (one stat per file). Any changed, added or
+    # removed file, or a changed manifest, runs the full decode again. Only hashes are stored (no names).
+    marker = os.path.join(root, ".verified.json")
+    want = {"manifest_sha256": _file_sha256(F.cxr_manifest_path(dataset)), "tree": _tree_fingerprint(root)}
+    if os.path.exists(marker):
+        with open(marker) as f:
+            if json.load(f) == want:
+                print(f"{dataset}: tree unchanged since its last full check (marker {marker}): PASS")
+                return
     restricted = dataset in X.RESTRICTED
     manifest = X._tree_manifest(dataset, root, F.official_classes(dataset), restricted)
     X.check_cxr_manifest(dataset, manifest, write=False)
+    tmp = f"{marker}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(want, f)
+    os.replace(tmp, marker)
+
+
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def _tree_fingerprint(root: str) -> str:
+    """sha256 over (relative path, size, mtime_ns) of every file under the tree's split dirs and its
+    export_table.csv, in sorted order (the marker itself excluded)."""
+    rows = []
+    for dirpath, _, files in os.walk(root):
+        for name in files:
+            if name.startswith(".verified.json"):
+                continue
+            full = os.path.join(dirpath, name)
+            st = os.stat(full)
+            rows.append(f"{os.path.relpath(full, root)}\t{st.st_size}\t{st.st_mtime_ns}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 def _check_store(store: str) -> None:
