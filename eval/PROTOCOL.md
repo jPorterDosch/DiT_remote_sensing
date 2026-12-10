@@ -60,8 +60,11 @@ All training images are used (no label budget).
 - `sklearn.linear_model.LogisticRegression(C, max_iter=3000)` (lbfgs).
 - Multi-label: one binary LR per label (`MultiLabelLR`), predicting p > 0.5.
 - C grid:
-  - `wide` = {1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1} (`C_GRID_WIDE`), used for every current
-    FLUX and DINO number;
+  - nine values {1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1, 10, 100}: every label-efficiency matrix
+    number (`c_grid` of every spec in `eval/matrix_specs/`; extended to 10 and 100 on 2026-10-13);
+  - `wide` = {1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1} (`C_GRID_WIDE`): the block sweeps
+    (`eval/sweep.py`, `eval/matrix.py` `DEFAULT_C_GRID` when a spec gives no grid), including the
+    October 14-block frozen-FLUX sweep;
   - the legacy grid {0.01, 0.1, 1} is kept only for the reproduction gates.
 - Convergence warnings are counted per fit and recorded.
 - Sweeps select jointly over (block, candidate, C) on val.
