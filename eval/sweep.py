@@ -188,7 +188,9 @@ def run_block(args) -> str:
 
                 CS.check_split_labels(args.dataset, "val", yva)
                 CS.check_split_labels(args.dataset, "test", yte)
-            rows, preds = P.official_all_cells(cands, ytr, yva, yte, c_grid=c_grid, select=select_metric)
+            rows, preds = P.official_all_cells(
+                cands, ytr, yva, yte, c_grid=c_grid, select=select_metric, min_pos=args.auroc_select_min_pos
+            )
     for r in rows:
         warn = "" if r["conv_warnings"] == 0 else f"  [NOT CONVERGED x{r['conv_warnings']}]"
         print(f"  k={args.k} val {r['candidate']:>9} C={r['C']:<5} score={r['val_acc']:.4f}{warn}")
@@ -226,7 +228,16 @@ def run_block(args) -> str:
                 compute=np.array(json.dumps(block_compute(head, np.asarray(ytr).ndim == 2, sel))),
                 smoke=np.array(bool(sizes)),
                 select_metric=np.array(select_metric),
-                **({"auroc_scores": np.array("decision_function")} if select_metric == "auroc" else {}),
+                **(
+                    {
+                        "auroc_scores": np.array("decision_function"),
+                        # val selection label rule (protocols.AUROC_SELECT_MIN_POS, 2026-12-12) and its labels
+                        "auroc_select_min_pos": np.array(args.auroc_select_min_pos),
+                        "auroc_select_labels": P.auroc_select_labels(yva, args.auroc_select_min_pos),
+                    }
+                    if select_metric == "auroc"
+                    else {}
+                ),
                 **{_sealed_key(c, Cv): pr for (c, Cv), pr in preds.items()},
             )
             verify_block(tmp, expect_c_grid=c_grid, expect_head=head)
@@ -266,6 +277,7 @@ def done_status(
     cache_dir: str,
     head: str = "lr",
     fusion_grid: str = "satdifuser",
+    auroc_select_min_pos: int = P.AUROC_SELECT_MIN_POS,
 ) -> tuple[int, str]:
     """Is an existing block result DONE for the caches under cache_dir? One decision, from the
     input paths + sha1s the result records (eval.sweep done-status; both probe scripts branch on
@@ -301,6 +313,13 @@ def done_status(
         )
     if dataset in F.OFFICIAL_CXR and scores_kind_of(d) != "decision_function":  # sealed probabilities
         return 5, f"chest X-ray block sealed {scores_kind_of(d)!r}, not logits (written before 2026-12-02)"
+    if (
+        dataset in F.OFFICIAL_CXR and select_min_pos_of(d) != auroc_select_min_pos
+    ):  # another selection label rule (blocks before 2026-12-12 record none)
+        return 5, (
+            f"chest X-ray block selected with min val positives {select_min_pos_of(d)!r}, not "
+            f"{auroc_select_min_pos} (blocks before 2026-12-12 record none)"
+        )
     if head == "tsweight":
         c_grid = TSWEIGHT_GRID
         if fusion_grid_of(d) != fusion_grid:
@@ -345,6 +364,12 @@ def control_skill(best: float, chance: float) -> float:
     An absolute margin is ill-posed under class imbalance: m-pv4ger's majority rate is 0.847, so
     a perfect probe could only beat it by 0.153 (the old ">= 0.10" rule failed its 0.940 val)."""
     return (best - chance) / (1.0 - chance) if chance < 1.0 else 0.0
+
+
+def select_min_pos_of(d):
+    """The val-selection label rule of an AUROC block (protocols.AUROC_SELECT_MIN_POS); None for blocks
+    written before 2026-12-12, which averaged every label (Hernia's 2 val positives included)."""
+    return int(d["auroc_select_min_pos"]) if "auroc_select_min_pos" in d.files else None
 
 
 def select_metric_of(d) -> str:
@@ -574,6 +599,7 @@ def load_blocks(paths: list[str], dataset: str):
             fusion_grid_of(d),  # tsweight blocks on different hyperparameter grids are not one sweep
             select_metric_of(d),  # AUROC blocks and metric (prediction) blocks never mix
             scores_kind_of(d) if select_metric_of(d) == "auroc" else None,  # nor logit and probability blocks
+            select_min_pos_of(d) if select_metric_of(d) == "auroc" else None,  # nor two selection label rules
         )
         if ref is None:
             ref = ident
@@ -807,9 +833,16 @@ def run_select(args) -> str:
     paths = sorted({p for pat in args.blocks for p in glob.glob(pat)})
     if not paths:
         raise SystemExit(f"no block results match {args.blocks}")
-    blocks, block_paths, (test_paths, test_labels, cands, _, c_grid, _head, _fgrid, sel_metric, kind) = (
-        load_blocks(paths, args.dataset)
-    )
+    (
+        blocks,
+        block_paths,
+        (test_paths, test_labels, cands, _, c_grid, _head, _fgrid, sel_metric, kind, min_pos),
+    ) = load_blocks(paths, args.dataset)
+    if sel_metric == "auroc" and min_pos != args.auroc_select_min_pos:
+        raise SystemExit(
+            f"{args.dataset}: the blocks selected with min val positives {min_pos!r}, not "
+            f"{args.auroc_select_min_pos} -- re-probe them (or pass --auroc-select-min-pos for a smoke)"
+        )
     if sel_metric == "auroc" and kind != "decision_function":
         raise SystemExit(f"{args.dataset}: the blocks sealed {kind!r}, not logits -- re-probe them")
     if args.dataset in F.OFFICIAL_CXR and sel_metric != "auroc":  # design 8.4 / the user: AUROC on CXR
@@ -868,7 +901,14 @@ def run_select(args) -> str:
             "auroc_n_labels": a["auroc_n_labels"],
             "micro_f1": P.metric(correct),
         }
-        line = f"AUROC {score:.4f} ({a['auroc_n_labels']} labels)  micro_f1={P.metric(correct):.4f}"
+        keep = [int(j) for j in np.atleast_1d(next(iter(blocks.values()))["auroc_select_labels"])]
+        b = P.auroc_per_label(yte[:, keep], proba[:, keep])
+        extra_metrics["auroc_select_labels"] = keep
+        extra_metrics["auroc_mean_select_labels"] = b["auroc_mean"]
+        line = (
+            f"AUROC {score:.4f} ({a['auroc_n_labels']} labels; {len(keep)} selection labels "
+            f"{b['auroc_mean']:.4f})  micro_f1={P.metric(correct):.4f}"
+        )
     else:
         pred = opened
         correct = P.per_image(yte, pred)
@@ -922,7 +962,15 @@ def run_select(args) -> str:
 def main(argv=None) -> str:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("block", help="score every (candidate x C) cell at one block k")
+    # one definition, shared by block / select / done-status (each must agree on the value: block stamps it,
+    # select and done-status refuse blocks stamped with another)
+    minpos = argparse.ArgumentParser(add_help=False)
+    minpos.add_argument(
+        "--auroc-select-min-pos", type=int, default=P.AUROC_SELECT_MIN_POS,
+        help="chest X-ray: val selection averages labels with >= this many val positives (protocol 10; smokes "
+        "on tiny caches pass less, e.g. 1; stamped into every block)",
+    )  # fmt: skip
+    b = sub.add_parser("block", parents=[minpos], help="score every (candidate x C) cell at one block k")
     b.add_argument("--dataset", required=True)
     b.add_argument("--k", type=int, required=True)
     b.add_argument("--arm", required=True)
@@ -940,14 +988,16 @@ def main(argv=None) -> str:
     b.add_argument("--fusion-grid", choices=["satdifuser", "reg"], default="satdifuser",
                    help="--head tsweight only: eval/fusion.py FUSION_GRIDS (recorded; own --arm per grid)")  # fmt: skip
     b.add_argument("--out-dir", default=OUT_DIR)
-    s = sub.add_parser("select", help="select on val across blocks, report test once, plot")
+    s = sub.add_parser("select", parents=[minpos], help="select on val across blocks, report test once, plot")
     s.add_argument("--dataset", required=True)
     s.add_argument("--arm", required=True)
     s.add_argument("--blocks", nargs="+", required=True, help="block result files or globs")
     s.add_argument("--out-dir", default=OUT_DIR)
     s.add_argument("--skip-control", action="store_true",
                    help="do NOT run the positive control before opening test (legacy blocks without a val cache)")  # fmt: skip
-    ds = sub.add_parser("done-status", help="0 done / 3 stale / 4 legacy-done / 5 not this extraction")
+    ds = sub.add_parser(
+        "done-status", parents=[minpos], help="0 done / 3 stale / 4 legacy-done / 5 not this extraction"
+    )
     ds.add_argument("result")
     ds.add_argument("--dataset", required=True)
     ds.add_argument("--features", required=True, help="cache pattern with {split}")
@@ -970,8 +1020,9 @@ def main(argv=None) -> str:
     if args.cmd == "done-status":
         grid = TSWEIGHT_GRID if args.head == "tsweight" else PR.parse_c_grid(args.c_grid)
         code, why = done_status(
-            args.result, args.features, args.dataset, grid, args.cache_dir, args.head, args.fusion_grid
-        )
+            args.result, args.features, args.dataset, grid, args.cache_dir, args.head, args.fusion_grid,
+            args.auroc_select_min_pos,
+        )  # fmt: skip
         print(f"{args.result}: {why}")
         raise SystemExit(code)
     if args.cmd == "gate":

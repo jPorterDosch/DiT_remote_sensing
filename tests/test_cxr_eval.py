@@ -195,7 +195,7 @@ def test_matrix_scores_cxr_cells_by_auroc_in_the_store_and_leaves_geobench_alone
 
 
 # ----------------------------------------------------------------------------- block sweep (own-best block)
-def _auroc_block(path, k, val, test_good, y):
+def _auroc_block(path, k, val, test_good, y, min_pos=P.AUROC_SELECT_MIN_POS):
     """A chest X-ray block: val AUROCs in the clear, sealed test PROBABILITIES per cell. test_good(c, C)
     -> True gives that cell informative probabilities (test AUROC 1.0), else reversed ones (0.0)."""
     from eval import sweep
@@ -212,7 +212,8 @@ def _auroc_block(path, k, val, test_good, y):
         C_grid=np.array(grid), val_table=np.array(json.dumps(rows)), timesteps=np.array([100]),
         test_paths=np.array([f"/t/test/{i}.png" for i in range(len(y))]), test_labels=y,
         pins=np.array(json.dumps({"k": k})), run_name=np.array(f"b{k}"), smoke=np.array(True),
-        select_metric=np.array("auroc"), auroc_scores=np.array("decision_function"), **sealed,
+        select_metric=np.array("auroc"), auroc_scores=np.array("decision_function"),
+        auroc_select_min_pos=np.array(min_pos), auroc_select_labels=np.arange(y.shape[1]), **sealed,
     )  # fmt: skip
     return str(path)
 
@@ -318,15 +319,133 @@ def test_done_status_refuses_cxr_blocks_that_are_not_logit_auroc_blocks(tmp_path
     variants = {
         "unstamped": {k: v for k, v in d.items() if k != "auroc_scores"},
         "metric": {**d, "select_metric": np.array("metric")},
+        "all-label selection": {k: v for k, v in d.items() if k != "auroc_select_min_pos"},
     }
     for name, v in variants.items():
         f = tmp_path / f"{name}.npz"
         np.savez(f, **v)
         code, why = sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path))
-        assert code == 5 and ("not logits" in why or "not 'auroc'" in why), (name, code, why)
+        assert code == 5 and ("not logits" in why or "not 'auroc'" in why or "min val positives" in why), (
+            name, code, why
+        )  # fmt: skip
     # the stamped logit block gets past both CXR checks: it reaches the input-file check that follows, which
     # this synthetic block (no recorded inputs) fails
     f = tmp_path / "stamped.npz"
     np.savez(f, **d)
     with pytest.raises(SystemExit, match="records no input files"):
         sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path))
+
+
+def test_auroc_selection_ignores_labels_with_fewer_than_ten_val_positives():
+    """2026-12-12: val selection averages only labels with >= AUROC_SELECT_MIN_POS val positives. Rule 6: a
+    rare label whose AUROC disagrees with the common ones must not move the selection score, and the
+    all-label mean (the old rule) must differ, so the test fails on the old code."""
+    rng = np.random.default_rng(0)
+    n = 400
+    y = np.zeros((n, 3), dtype=np.int64)
+    y[:100, 0] = 1
+    y[50:150, 1] = 1
+    y[[7, 300], 2] = 1  # 2 positives, as Hernia in ChestX-ray14 val
+    s = y + 0.3 * rng.standard_normal((n, 3))
+    s[:, 2] = -y[:, 2]  # the rare label is ranked perfectly WRONG
+    assert list(P.auroc_select_labels(y)) == [0, 1]
+    want = P.auroc_per_label(y[:, :2], s[:, :2])["auroc_mean"]
+    assert P.auroc_select_score(y, s) == pytest.approx(want)
+    assert P.auroc_per_label(y, s)["auroc_mean"] < want - 0.2  # the old all-label score, dragged by 1 label
+    rep = P.auroc_select_report(y, y, s)
+    assert rep["auroc_select_labels"] == [0, 1] and rep["auroc_mean_select_labels"] == pytest.approx(want)
+    with pytest.raises(ValueError, match="cannot select"):
+        P.auroc_select_labels(y[:, 2:])
+
+
+def test_val_selection_picks_the_common_label_winner_not_the_rare_label_winner():
+    """End to end through run_official: candidate 'common' separates the two common labels, candidate 'rare'
+    only the 2-positive label. The old all-label rule could prefer 'rare'; the new rule must pick 'common'."""
+    rng = np.random.default_rng(1)
+    n = 300
+
+    def labels(m):
+        y = np.zeros((m, 3), dtype=np.int64)
+        y[: m // 3, 0] = 1
+        y[m // 3 : 2 * m // 3, 1] = 1
+        return y
+
+    ytr, yva, yte = labels(n), labels(n), labels(n)
+    for y in (ytr, yva, yte):
+        y[[0, 1], 2] = 1  # 2 positives in each split
+
+    def feats(y, informative_cols):
+        x = rng.standard_normal((len(y), 6))
+        for j in informative_cols:
+            x[:, j] += 3.0 * y[:, j]
+        return x
+
+    cands = {
+        "rare": (feats(ytr, [2]), feats(yva, [2]), feats(yte, [2])),
+        "common": (feats(ytr, [0, 1]), feats(yva, [0, 1]), feats(yte, [0, 1])),
+    }
+    _, _, sel, table = P.run_official(cands, ytr, yva, yte, c_grid=(1.0,), select="auroc")
+    assert sel["candidate"] == "common", table
+    assert sel["auroc_select_labels"] == [0, 1] and sel["auroc_n_labels"] == 3  # test still scores all 3
+
+
+def test_cxr_cells_and_curve_carry_the_selection_label_rule():
+    from eval import cxr_curve as CC
+    from eval import matrix as M
+
+    model = {"name": "dinov3-web", "kind": "dino", "features": "x_{dataset}_{split}.npz", "view": None}
+    cfg = M.cell_config(model, "chestxray14", 1.0, 0, (1.0,))
+    assert cfg["auroc_select_min_pos"] == P.AUROC_SELECT_MIN_POS
+    assert "auroc_select_min_pos" not in M.cell_config(
+        model, "m_eurosat", 1.0, 0, (1.0,)
+    )  # GEO-Bench untouched
+    y = np.zeros((60, 2), dtype=np.int64)
+    y[:20, 0] = 1
+    y[[3, 40], 1] = 1  # one positive per half, as Hernia
+    sel_rows, read_rows = np.arange(0, 60, 2), np.arange(1, 60, 2)
+    y[[3, 40], 1] = 0
+    y[[2, 41], 1] = 1  # 2 -> select half, 41 -> read half
+    assert list(CC.scored_labels(y, sel_rows, read_rows)) == [0]
+
+
+def test_smoke_runs_can_lower_the_selection_minimum_and_never_mix_with_protocol_blocks(
+    store, tmp_path, monkeypatch
+):
+    """Smokes on tiny caches pass --auroc-select-min-pos 1 (no label reaches 10 val positives there). The value
+    is stamped per block: done-status and select refuse a block whose value differs from the requested one,
+    in both directions (rule 6), and accept a matching one."""
+    from eval import cxr_curve as CC
+    from eval import sweep
+
+    y = np.zeros((12, 2), dtype=np.int64)
+    y[:3, 0] = y[5:7, 1] = 1  # 3 and 2 positives: nothing reaches 10
+    with pytest.raises(ValueError, match="cannot select"):
+        P.auroc_select_labels(y)
+    assert list(P.auroc_select_labels(y, 1)) == [0, 1]
+    s = y + 0.1 * np.random.default_rng(0).standard_normal(y.shape)
+    assert P.auroc_select_score(y, s, 1) == pytest.approx(P.auroc_per_label(y, s)["auroc_mean"])
+    with pytest.raises(ValueError, match=">= 1"):
+        P.auroc_select_labels(y, 0)
+    halves = np.arange(0, 12, 2), np.arange(1, 12, 2)
+    assert list(CC.scored_labels(y, *halves, min_pos=1)) == [0, 1]
+
+    # done-status: a smoke block (1) is stale for a protocol run (10) and vice versa; a match passes on
+    d = dict(np.load(_auroc_block(tmp_path / "b28.npz", 28, [[0.5, 0.5], [0.5, 0.5]], lambda c, Cv: True, y, 1),
+                     allow_pickle=True))  # fmt: skip
+    d["config"] = np.array(json.dumps({"features": {}}))
+    f = tmp_path / "smoke.npz"
+    np.savez(f, **d)
+    code, why = sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path))
+    assert code == 5 and "min val positives 1, not 10" in why, why
+    with pytest.raises(SystemExit, match="records no input files"):  # past the rule check: the next one fires
+        sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path),
+                          auroc_select_min_pos=1)  # fmt: skip
+    # select: blocks made at 1 are refused at the protocol value, accepted when the smoke asks for 1
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    out = os.path.join(store, "results", "sweep_smoke")
+    p = _auroc_block(
+        tmp_path / "s28.npz", 28, [[0.6, 0.6], [0.6, 0.9]], lambda c, Cv: (c, Cv) == ("concat2t", 1.0), y, 1
+    )
+    with pytest.raises(SystemExit, match="min val positives 1, not 10"):
+        sweep.main(["select", "--dataset", "chestxray14", "--arm", "flux-x", "--blocks", p,
+                    "--out-dir", out, "--skip-control"])  # fmt: skip

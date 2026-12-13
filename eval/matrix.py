@@ -211,6 +211,8 @@ def _fit_cell(cands, tr, ytr, yva, yte, c_grid, select: str = "metric"):
         # JSON-serialisable and comparable.
         sel.update(P.auroc_per_label(yte, out[2], y))
         sel["select_metric"] = select
+        if select == "auroc":
+            sel.update(P.auroc_select_report(yva, yte, out[2]))
         sel["_proba"] = out[2]
     return correct, pred, sel, table
 
@@ -298,7 +300,17 @@ def cell_config(
     # Chest X-ray cells select and score by mean per-label AUROC (design 8.4, the user 2026-11-30). The
     # key exists only for those datasets, so every GEO-Bench cell keeps its stored config.
     # auroc_scores: cells ranked by probabilities (saturating at 1.0, ties) are refused, not reused
-    extra = {"select_metric": "auroc", "auroc_scores": "decision_function"} if S.is_cxr(dataset) else {}
+    # auroc_select_min_pos: val selection averages only labels with >= that many val positives (2026-12-12);
+    # cells selected over every label (Hernia's 2 val positives included) are refused, not reused
+    extra = (
+        {
+            "select_metric": "auroc",
+            "auroc_scores": "decision_function",
+            "auroc_select_min_pos": P.AUROC_SELECT_MIN_POS,
+        }
+        if S.is_cxr(dataset)
+        else {}
+    )
     return {
         **extra,
         "model": resolved,
@@ -622,6 +634,14 @@ def summarize(spec: dict, cells: dict) -> dict:
                         "ci_hi": hi,
                         "unit": S.UNIT_NOTE[dataset],
                     }
+                    keep = c1["selected"].get("auroc_select_labels")
+                    if keep is not None:  # the val-selection label set, beside the all-label number
+                        pt, lo, hi = S.auroc_ci(
+                            c1["labels"][:, keep], c1["proba"][:, keep], S.units(dataset, c1["paths"])
+                        )
+                        row["auroc_ci_100_select_labels"] = {
+                            "auroc": pt, "ci_lo": lo, "ci_hi": hi, "n_labels": len(keep)
+                        }  # fmt: skip
                 row["degenerate"] = {
                     f: max(c["selected"].get("auroc_n_degenerate", 0) for c in per_f[f]) for f in per_f
                 }
@@ -780,7 +800,11 @@ def tables_markdown(spec: dict, summary: dict, missing: list[dict]) -> str:
                     f"; vs {row['teacher']} {dv['delta']:+.4f} [{dv['ci_lo']:+.4f}, {dv['ci_hi']:+.4f}]"
                 )  # fmt: skip
                 deg = ", ".join(f"{f:g}: {n}" for f, n in sorted(row.get("degenerate", {}).items()) if n)
-                lines.append(f"- {m['name']}: {ci_s}{dv_s}; degenerate {deg or 'none'}")
+                cs = row.get("auroc_ci_100_select_labels")
+                cs_s = "" if cs is None else (
+                    f"; {cs['n_labels']} selection labels {cs['auroc']:.4f} [{cs['ci_lo']:.4f}, {cs['ci_hi']:.4f}]"
+                )  # fmt: skip
+                lines.append(f"- {m['name']}: {ci_s}{cs_s}{dv_s}; degenerate {deg or 'none'}")
     if missing:
         lines.append(f"\n**MISSING cells: {len(missing)}**\n")
         by = {}

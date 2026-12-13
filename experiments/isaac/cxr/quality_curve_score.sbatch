@@ -33,4 +33,6 @@ export PYTHONPATH="$PROJECT_ROOT/src:$PROJECT_ROOT"
 : "${BASE:?}" "${TS:?}" "${DATASET:?}"
 mapfile -t CACHES < "$BASE/caches.txt"
 [ "${#CACHES[@]}" -ge 2 ] || { echo "FATAL: $BASE/caches.txt lists ${#CACHES[@]} steps" >&2; exit 1; }
-python3 -m eval.cxr_curve --dataset "$DATASET" --out "$BASE/curve_t${TS}.json" "${CACHES[@]}"
+MINPOS_ARGS=()  # AUROC_SELECT_MIN_POS: unset = protocol value 10 (eval.protocols); smokes may set less
+[ -n "${AUROC_SELECT_MIN_POS:-}" ] && MINPOS_ARGS=(--auroc-select-min-pos "$AUROC_SELECT_MIN_POS")
+python3 -m eval.cxr_curve --dataset "$DATASET" --out "$BASE/curve_t${TS}.json" "${MINPOS_ARGS[@]}" "${CACHES[@]}"
