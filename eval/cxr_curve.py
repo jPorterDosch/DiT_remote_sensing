@@ -80,14 +80,18 @@ def val_halves(units: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def scored_labels(yva: np.ndarray, sel_rows: np.ndarray, read_rows: np.ndarray) -> np.ndarray:
-    """The labels with both classes in BOTH val halves: C, the peak step and the curve are all read over this
-    one fixed set (a rare label -- ChestX-ray14 val holds one with 2 positives -- can fall in one half only)."""
+    """The labels with both classes in BOTH val halves AND at least protocols.AUROC_SELECT_MIN_POS positives
+    (and negatives) over the whole val split -- the matrix's and sweep's selection label rule (2026-12-12): C,
+    the peak step and the curve are all read over this one fixed set. ChestX-ray14 val holds 2 Hernia
+    positives (1 per half); its single-image AUROC moved the 14-label curve by up to about +-0.07."""
 
     def both(r):
         p = yva[r].sum(0)
         return (p > 0) & (p < len(r))
 
-    return np.flatnonzero(both(sel_rows) & both(read_rows))
+    keep = np.zeros(yva.shape[1], dtype=bool)
+    keep[P.auroc_select_labels(yva)] = True
+    return np.flatnonzero(both(sel_rows) & both(read_rows) & keep)
 
 
 def fit_select_read(Xtr, ytr, Xva, yva, sel_rows, read_rows, labels=None) -> dict:

@@ -508,12 +508,47 @@ def auroc_per_label(y, proba, ytr=None) -> dict:
 
 SELECT_METRICS = ("metric", "auroc")  # metric(): top-1 / micro-F1; auroc: mean per-label AUROC (chest X-ray)
 
+# Val SELECTION (C, candidate, block, peak step) averages AUROC only over labels with at least this many val
+# positives (and negatives): user decision 2026-12-12. ChestX-ray14 val (2,000 images) holds 2 Hernia
+# positives, whose AUROC alone could move the 14-label mean by about +-0.07 (Hanley-McNeil SE 0.21) and
+# drove the curve's step-to-step swings. The one-vs-rest fits are per label, so this changes which cell is
+# selected, never a fit. Test reporting keeps every label (auroc_per_label) plus this label set beside it.
+AUROC_SELECT_MIN_POS = 10
+
+
+def auroc_select_labels(yva) -> np.ndarray:
+    """Indices of the labels that enter the val selection score (>= AUROC_SELECT_MIN_POS positives and
+    negatives in `yva`). Raises if none qualify: a selection over zero labels would be arbitrary."""
+    y = np.asarray(yva)
+    pos = y.sum(0)
+    keep = np.flatnonzero((pos >= AUROC_SELECT_MIN_POS) & (len(y) - pos >= AUROC_SELECT_MIN_POS))
+    if keep.size == 0:
+        raise ValueError(f"no label has >= {AUROC_SELECT_MIN_POS} val positives and negatives: cannot select")
+    return keep
+
+
+def auroc_select_score(yva, scores) -> float:
+    """The val selection score: mean per-label AUROC over auroc_select_labels(yva)."""
+    keep = auroc_select_labels(yva)
+    return auroc_per_label(np.asarray(yva)[:, keep], np.asarray(scores)[:, keep])["auroc_mean"]
+
+
+def auroc_select_report(yva, yte, scores_te) -> dict:
+    """Beside the all-label test AUROC: the label set val selection used and the test mean over it."""
+    keep = auroc_select_labels(yva)
+    return {
+        "auroc_select_labels": [int(j) for j in keep],
+        "auroc_mean_select_labels": auroc_per_label(np.asarray(yte)[:, keep], np.asarray(scores_te)[:, keep])[
+            "auroc_mean"
+        ],
+    }
+
 
 def _val_score(A, y, V, yva, Cv, select: str):
     """One (candidate, C) fit scored on val: (selection score, preds, n_warn, val micro-F1 or None)."""
     if select == "auroc":
         pred, n_warn, proba = official_fit_eval(A, y, V, Cv, with_proba=True)
-        return auroc_per_label(yva, proba)["auroc_mean"], pred, n_warn, metric(per_image(yva, pred))
+        return auroc_select_score(yva, proba), pred, n_warn, metric(per_image(yva, pred))
     pred, n_warn = official_fit_eval(A, y, V, Cv)
     return metric(per_image(yva, pred)), pred, n_warn, None
 
@@ -624,6 +659,8 @@ def run_official(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metric", re
     if multilabel:
         sel.update(auroc_per_label(yte, out[2], ytr))
         sel["select_metric"] = select
+        if select == "auroc":
+            sel.update(auroc_select_report(yva, yte, out[2]))
     if return_proba:
         return correct, pred, sel, table, (out[2] if multilabel else None)
     return correct, pred, sel, table
@@ -653,7 +690,7 @@ def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metri
                     clf = official_lr(Cv, ytr).fit(A, ytr)
                 n_warn = _n_not_converged(clf, wl)
                 if select == "auroc":  # rank by the logit (official_fit_eval: expit saturates at 1.0)
-                    val = auroc_per_label(yva, clf.decision_function(V))["auroc_mean"]
+                    val = auroc_select_score(yva, clf.decision_function(V))
                     test_preds[(name, Cv)] = clf.decision_function(T).astype(np.float64)
                 else:
                     val = metric(per_image(yva, clf.predict(V)))
