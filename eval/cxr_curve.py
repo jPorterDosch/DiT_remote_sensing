@@ -79,7 +79,9 @@ def val_halves(units: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.flatnonzero(h == 0), np.flatnonzero(h == 1)
 
 
-def scored_labels(yva: np.ndarray, sel_rows: np.ndarray, read_rows: np.ndarray) -> np.ndarray:
+def scored_labels(
+    yva: np.ndarray, sel_rows: np.ndarray, read_rows: np.ndarray, min_pos: int = P.AUROC_SELECT_MIN_POS
+) -> np.ndarray:
     """The labels with both classes in BOTH val halves AND at least protocols.AUROC_SELECT_MIN_POS positives
     (and negatives) over the whole val split -- the matrix's and sweep's selection label rule (2026-12-12): C,
     the peak step and the curve are all read over this one fixed set. ChestX-ray14 val holds 2 Hernia
@@ -90,7 +92,7 @@ def scored_labels(yva: np.ndarray, sel_rows: np.ndarray, read_rows: np.ndarray) 
         return (p > 0) & (p < len(r))
 
     keep = np.zeros(yva.shape[1], dtype=bool)
-    keep[P.auroc_select_labels(yva)] = True
+    keep[P.auroc_select_labels(yva, min_pos)] = True
     return np.flatnonzero(both(sel_rows) & both(read_rows) & keep)
 
 
@@ -123,6 +125,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", default="chestxray14", choices=sorted(F.OFFICIAL_CXR))
     p.add_argument("--out", required=True, help="curve JSON (refuses to overwrite)")
+    p.add_argument("--auroc-select-min-pos", type=int, default=P.AUROC_SELECT_MIN_POS,
+                   help="labels need >= this many val positives (protocol 10; smokes may pass less)")  # fmt: skip
     p.add_argument("caches", nargs="+", help="STEP=<train cache>,<val cache>, one per snapshot")
     a = p.parse_args(argv)
     if os.path.exists(a.out):
@@ -148,7 +152,7 @@ def main(argv=None) -> int:
         if ref is None:
             ref = (paths_tr, ytr, paths_va, yva, ts)
             sel_rows, read_rows = val_halves(patients_for(a.dataset, paths_va))
-            labels = scored_labels(yva, sel_rows, read_rows)
+            labels = scored_labels(yva, sel_rows, read_rows, a.auroc_select_min_pos)
             print(f"val halves: {len(sel_rows)} select / {len(read_rows)} read images; scored labels "
                   f"{len(labels)} of {yva.shape[1]} (both classes in both halves)", flush=True)  # fmt: skip
         elif (paths_tr, paths_va, ts) != (ref[0], ref[2], ref[4]) or not (
@@ -195,6 +199,7 @@ def main(argv=None) -> int:
         "n_val_select": len(sel_rows),
         "n_val_read": len(read_rows),
         "scored_labels": [int(j) for j in labels],
+        "auroc_select_min_pos": a.auroc_select_min_pos,
         "timesteps": ref[4],
         "curve": curve,
         "null_view": widest,

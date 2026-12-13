@@ -513,29 +513,33 @@ SELECT_METRICS = ("metric", "auroc")  # metric(): top-1 / micro-F1; auroc: mean 
 # positives, whose AUROC alone could move the 14-label mean by about +-0.07 (Hanley-McNeil SE 0.21) and
 # drove the curve's step-to-step swings. The one-vs-rest fits are per label, so this changes which cell is
 # selected, never a fit. Test reporting keeps every label (auroc_per_label) plus this label set beside it.
+# The protocol value; smoke runs on tiny caches pass a lower one (--auroc-select-min-pos / the scripts'
+# AUROC_SELECT_MIN_POS env). The value used is stamped into every CXR cell and block, so the two never mix.
 AUROC_SELECT_MIN_POS = 10
 
 
-def auroc_select_labels(yva) -> np.ndarray:
-    """Indices of the labels that enter the val selection score (>= AUROC_SELECT_MIN_POS positives and
-    negatives in `yva`). Raises if none qualify: a selection over zero labels would be arbitrary."""
+def auroc_select_labels(yva, min_pos: int = AUROC_SELECT_MIN_POS) -> np.ndarray:
+    """Indices of the labels that enter the val selection score (>= min_pos positives and negatives in
+    `yva`). Raises if none qualify: a selection over zero labels would be arbitrary."""
+    if int(min_pos) < 1:
+        raise ValueError(f"min_pos must be >= 1 (a label needs both classes), got {min_pos!r}")
     y = np.asarray(yva)
     pos = y.sum(0)
-    keep = np.flatnonzero((pos >= AUROC_SELECT_MIN_POS) & (len(y) - pos >= AUROC_SELECT_MIN_POS))
+    keep = np.flatnonzero((pos >= min_pos) & (len(y) - pos >= min_pos))
     if keep.size == 0:
-        raise ValueError(f"no label has >= {AUROC_SELECT_MIN_POS} val positives and negatives: cannot select")
+        raise ValueError(f"no label has >= {min_pos} val positives and negatives: cannot select")
     return keep
 
 
-def auroc_select_score(yva, scores) -> float:
-    """The val selection score: mean per-label AUROC over auroc_select_labels(yva)."""
-    keep = auroc_select_labels(yva)
+def auroc_select_score(yva, scores, min_pos: int = AUROC_SELECT_MIN_POS) -> float:
+    """The val selection score: mean per-label AUROC over auroc_select_labels(yva, min_pos)."""
+    keep = auroc_select_labels(yva, min_pos)
     return auroc_per_label(np.asarray(yva)[:, keep], np.asarray(scores)[:, keep])["auroc_mean"]
 
 
-def auroc_select_report(yva, yte, scores_te) -> dict:
+def auroc_select_report(yva, yte, scores_te, min_pos: int = AUROC_SELECT_MIN_POS) -> dict:
     """Beside the all-label test AUROC: the label set val selection used and the test mean over it."""
-    keep = auroc_select_labels(yva)
+    keep = auroc_select_labels(yva, min_pos)
     return {
         "auroc_select_labels": [int(j) for j in keep],
         "auroc_mean_select_labels": auroc_per_label(np.asarray(yte)[:, keep], np.asarray(scores_te)[:, keep])[
@@ -544,11 +548,11 @@ def auroc_select_report(yva, yte, scores_te) -> dict:
     }
 
 
-def _val_score(A, y, V, yva, Cv, select: str):
+def _val_score(A, y, V, yva, Cv, select: str, min_pos: int = AUROC_SELECT_MIN_POS):
     """One (candidate, C) fit scored on val: (selection score, preds, n_warn, val micro-F1 or None)."""
     if select == "auroc":
         pred, n_warn, proba = official_fit_eval(A, y, V, Cv, with_proba=True)
-        return auroc_select_score(yva, proba), pred, n_warn, metric(per_image(yva, pred))
+        return auroc_select_score(yva, proba, min_pos), pred, n_warn, metric(per_image(yva, pred))
     pred, n_warn = official_fit_eval(A, y, V, Cv)
     return metric(per_image(yva, pred)), pred, n_warn, None
 
@@ -666,7 +670,9 @@ def run_official(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metric", re
     return correct, pred, sel, table
 
 
-def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metric"):
+def official_all_cells(
+    cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metric", min_pos: int = AUROC_SELECT_MIN_POS
+):
     """Worker pool sized to memory first (budget_ovr_jobs). Every (candidate x C) cell of the official protocol, for sweeps: val accuracy AND the
     test predictions, from ONE fit per cell. Same math as run_official (scaler fit on train
     per candidate, LR C, max_iter 3000); run_official refits the selected cell on the same
@@ -690,7 +696,7 @@ def official_all_cells(cands, ytr, yva, yte, c_grid=C_GRID, select: str = "metri
                     clf = official_lr(Cv, ytr).fit(A, ytr)
                 n_warn = _n_not_converged(clf, wl)
                 if select == "auroc":  # rank by the logit (official_fit_eval: expit saturates at 1.0)
-                    val = auroc_select_score(yva, clf.decision_function(V))
+                    val = auroc_select_score(yva, clf.decision_function(V), min_pos)
                     test_preds[(name, Cv)] = clf.decision_function(T).astype(np.float64)
                 else:
                     val = metric(per_image(yva, clf.predict(V)))

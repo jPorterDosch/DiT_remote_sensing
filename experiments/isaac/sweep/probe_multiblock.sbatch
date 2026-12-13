@@ -60,6 +60,11 @@ OUT_DIR="$(python3 -m eval.official_tree out "$DATASET" "${OUT_DIR:-results/eval
 C_ARGS=(--c-grid wide)  # protocols.C_GRID_WIDE
 [ "${WIDE_C:-1}" = 1 ] || C_ARGS=()
 [ "$HEAD" = tsweight ] && C_ARGS=(--head tsweight)  # replaces the C grid (block AND done-status)
+# AUROC_SELECT_MIN_POS (chest X-ray, 2026-12-12): val selection averages labels with >= this many val
+# positives. Unset = the protocol value (eval.protocols.AUROC_SELECT_MIN_POS = 10); smokes on tiny caches set
+# e.g. 1. The value is stamped into each block, and select / done-status refuse a mismatch.
+MINPOS_ARGS=()
+[ -n "${AUROC_SELECT_MIN_POS:-}" ] && MINPOS_ARGS=(--auroc-select-min-pos "$AUROC_SELECT_MIN_POS")
 read -r -a BLOCK_LIST <<<"${BLOCKS//-/ }"
 # CACHE_DIR / LORA_TAG (2026-10-29): probe an ADAPTED arm's multi-block caches instead of the frozen
 # ones. extract_ckpt.sbatch writes them under models/git10m_eval/<run>/<dataset>/ with the LoRA tag
@@ -113,7 +118,7 @@ for K in "${MY_KS[@]}"; do
         # Skip only a result of THIS sweep: same input caches (sha1) and same C grid.
         rc=0
         python3 -m eval.sweep done-status "${done_glob[0]}" --dataset "$DATASET" --features "$FEATS" \
-            --cache-dir "$CACHE_DIR" "${C_ARGS[@]}" || rc=$?
+            --cache-dir "$CACHE_DIR" "${C_ARGS[@]}" "${MINPOS_ARGS[@]}" || rc=$?
         case "$rc" in
             0) echo "k=$K: verified block result for these caches exists, nothing to do"; continue ;;
             3|4|5) echo "FATAL: k=$K: ${done_glob[0]} is not a current result for these caches (code $rc," \
@@ -123,7 +128,7 @@ for K in "${MY_KS[@]}"; do
     fi
     echo "=== probe-mb $DATASET k=$K start $(date -Is)"
     python3 -m eval.sweep block --dataset "$DATASET" --k "$K" --arm "$ARM" \
-        --features "$FEATS" --expect "${EXPECT[@]}" --out-dir "$OUT_DIR" "${C_ARGS[@]}"
+        --features "$FEATS" --expect "${EXPECT[@]}" --out-dir "$OUT_DIR" "${C_ARGS[@]}" "${MINPOS_ARGS[@]}"
     echo "=== probe-mb $DATASET k=$K done $(date -Is)"
 done
 

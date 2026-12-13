@@ -195,7 +195,7 @@ def test_matrix_scores_cxr_cells_by_auroc_in_the_store_and_leaves_geobench_alone
 
 
 # ----------------------------------------------------------------------------- block sweep (own-best block)
-def _auroc_block(path, k, val, test_good, y):
+def _auroc_block(path, k, val, test_good, y, min_pos=P.AUROC_SELECT_MIN_POS):
     """A chest X-ray block: val AUROCs in the clear, sealed test PROBABILITIES per cell. test_good(c, C)
     -> True gives that cell informative probabilities (test AUROC 1.0), else reversed ones (0.0)."""
     from eval import sweep
@@ -213,7 +213,7 @@ def _auroc_block(path, k, val, test_good, y):
         test_paths=np.array([f"/t/test/{i}.png" for i in range(len(y))]), test_labels=y,
         pins=np.array(json.dumps({"k": k})), run_name=np.array(f"b{k}"), smoke=np.array(True),
         select_metric=np.array("auroc"), auroc_scores=np.array("decision_function"),
-        auroc_select_min_pos=np.array(P.AUROC_SELECT_MIN_POS), auroc_select_labels=np.arange(y.shape[1]), **sealed,
+        auroc_select_min_pos=np.array(min_pos), auroc_select_labels=np.arange(y.shape[1]), **sealed,
     )  # fmt: skip
     return str(path)
 
@@ -406,3 +406,46 @@ def test_cxr_cells_and_curve_carry_the_selection_label_rule():
     y[[3, 40], 1] = 0
     y[[2, 41], 1] = 1  # 2 -> select half, 41 -> read half
     assert list(CC.scored_labels(y, sel_rows, read_rows)) == [0]
+
+
+def test_smoke_runs_can_lower_the_selection_minimum_and_never_mix_with_protocol_blocks(
+    store, tmp_path, monkeypatch
+):
+    """Smokes on tiny caches pass --auroc-select-min-pos 1 (no label reaches 10 val positives there). The value
+    is stamped per block: done-status and select refuse a block whose value differs from the requested one,
+    in both directions (rule 6), and accept a matching one."""
+    from eval import cxr_curve as CC
+    from eval import sweep
+
+    y = np.zeros((12, 2), dtype=np.int64)
+    y[:3, 0] = y[5:7, 1] = 1  # 3 and 2 positives: nothing reaches 10
+    with pytest.raises(ValueError, match="cannot select"):
+        P.auroc_select_labels(y)
+    assert list(P.auroc_select_labels(y, 1)) == [0, 1]
+    s = y + 0.1 * np.random.default_rng(0).standard_normal(y.shape)
+    assert P.auroc_select_score(y, s, 1) == pytest.approx(P.auroc_per_label(y, s)["auroc_mean"])
+    with pytest.raises(ValueError, match=">= 1"):
+        P.auroc_select_labels(y, 0)
+    halves = np.arange(0, 12, 2), np.arange(1, 12, 2)
+    assert list(CC.scored_labels(y, *halves, min_pos=1)) == [0, 1]
+
+    # done-status: a smoke block (1) is stale for a protocol run (10) and vice versa; a match passes on
+    d = dict(np.load(_auroc_block(tmp_path / "b28.npz", 28, [[0.5, 0.5], [0.5, 0.5]], lambda c, Cv: True, y, 1),
+                     allow_pickle=True))  # fmt: skip
+    d["config"] = np.array(json.dumps({"features": {}}))
+    f = tmp_path / "smoke.npz"
+    np.savez(f, **d)
+    code, why = sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path))
+    assert code == 5 and "min val positives 1, not 10" in why, why
+    with pytest.raises(SystemExit, match="records no input files"):  # past the rule check: the next one fires
+        sweep.done_status(str(f), "x_{split}.npz", "chestxray14", (0.01, 1.0), str(tmp_path),
+                          auroc_select_min_pos=1)  # fmt: skip
+    # select: blocks made at 1 are refused at the protocol value, accepted when the smoke asks for 1
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    out = os.path.join(store, "results", "sweep_smoke")
+    p = _auroc_block(
+        tmp_path / "s28.npz", 28, [[0.6, 0.6], [0.6, 0.9]], lambda c, Cv: (c, Cv) == ("concat2t", 1.0), y, 1
+    )
+    with pytest.raises(SystemExit, match="min val positives 1, not 10"):
+        sweep.main(["select", "--dataset", "chestxray14", "--arm", "flux-x", "--blocks", p,
+                    "--out-dir", out, "--skip-control"])  # fmt: skip
