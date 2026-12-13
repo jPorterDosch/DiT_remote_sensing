@@ -962,7 +962,15 @@ def run_select(args) -> str:
 def main(argv=None) -> str:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("block", help="score every (candidate x C) cell at one block k")
+    # one definition, shared by block / select / done-status (each must agree on the value: block stamps it,
+    # select and done-status refuse blocks stamped with another)
+    minpos = argparse.ArgumentParser(add_help=False)
+    minpos.add_argument(
+        "--auroc-select-min-pos", type=int, default=P.AUROC_SELECT_MIN_POS,
+        help="chest X-ray: val selection averages labels with >= this many val positives (protocol 10; smokes "
+        "on tiny caches pass less, e.g. 1; stamped into every block)",
+    )  # fmt: skip
+    b = sub.add_parser("block", parents=[minpos], help="score every (candidate x C) cell at one block k")
     b.add_argument("--dataset", required=True)
     b.add_argument("--k", type=int, required=True)
     b.add_argument("--arm", required=True)
@@ -980,20 +988,16 @@ def main(argv=None) -> str:
     b.add_argument("--fusion-grid", choices=["satdifuser", "reg"], default="satdifuser",
                    help="--head tsweight only: eval/fusion.py FUSION_GRIDS (recorded; own --arm per grid)")  # fmt: skip
     b.add_argument("--out-dir", default=OUT_DIR)
-    b.add_argument("--auroc-select-min-pos", type=int, default=P.AUROC_SELECT_MIN_POS,
-                   help="chest X-ray: val selection averages labels with >= this many val positives (protocol 10; "
-             "smokes on tiny caches pass less, e.g. 1; stamped into every block)")  # fmt: skip
-    s = sub.add_parser("select", help="select on val across blocks, report test once, plot")
+    s = sub.add_parser("select", parents=[minpos], help="select on val across blocks, report test once, plot")
     s.add_argument("--dataset", required=True)
     s.add_argument("--arm", required=True)
     s.add_argument("--blocks", nargs="+", required=True, help="block result files or globs")
-    s.add_argument("--auroc-select-min-pos", type=int, default=P.AUROC_SELECT_MIN_POS,
-                   help="chest X-ray: val selection averages labels with >= this many val positives (protocol 10; "
-             "smokes on tiny caches pass less, e.g. 1; stamped into every block)")  # fmt: skip
     s.add_argument("--out-dir", default=OUT_DIR)
     s.add_argument("--skip-control", action="store_true",
                    help="do NOT run the positive control before opening test (legacy blocks without a val cache)")  # fmt: skip
-    ds = sub.add_parser("done-status", help="0 done / 3 stale / 4 legacy-done / 5 not this extraction")
+    ds = sub.add_parser(
+        "done-status", parents=[minpos], help="0 done / 3 stale / 4 legacy-done / 5 not this extraction"
+    )
     ds.add_argument("result")
     ds.add_argument("--dataset", required=True)
     ds.add_argument("--features", required=True, help="cache pattern with {split}")
@@ -1001,9 +1005,6 @@ def main(argv=None) -> str:
     ds.add_argument("--c-grid", default=None, metavar="C1,C2,...")
     ds.add_argument("--head", choices=["lr", "tsweight"], default="lr")
     ds.add_argument("--fusion-grid", choices=["satdifuser", "reg"], default="satdifuser")
-    ds.add_argument("--auroc-select-min-pos", type=int, default=P.AUROC_SELECT_MIN_POS,
-                    help="chest X-ray: val selection averages labels with >= this many val positives (protocol 10; "
-             "smokes on tiny caches pass less, e.g. 1; stamped into every block)")  # fmt: skip
     g = sub.add_parser("gate", help="multi-block GATE: --phase slice (before probing) | control (after)")
     g.add_argument("--phase", required=True, choices=["slice", "control"])
     g.add_argument("--dataset", required=True)
