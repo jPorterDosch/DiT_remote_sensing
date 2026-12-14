@@ -62,10 +62,13 @@ TSWEIGHT_GRID = (0.0,)
 # BLAS threads of every single-label lbfgs fit of a block: a protocol CONSTANT, not the job's
 # allocation. lbfgs on the wide FLUX designs is only reproducible for a fixed thread count
 # (OpenBLAS sums in a thread-dependent order; 1e-3 val moves and flipped test predictions
-# between counts, eval/matrix.py blas_threads), and every reported block ran with
+# between counts, eval/matrix.py blas_threads). Blocks swept from 2026-10-16 on ran with
 # --cpus-per-task=8 = OMP_NUM_THREADS (probe_multiblock.sbatch / probe_cpu.sbatch), so 8
 # reproduces them bit for bit whatever the allocation (oversubscription when it is smaller:
-# slower, same numbers). Multi-hot labels: each one-vs-rest label fit runs at
+# slower, same numbers). The October 14-block frozen-FLUX sweep of record predates this
+# constant and ran at 18 threads (logs/geobench-probe-mb-6348536_0.out prints cpus=18); 8 does
+# not reproduce it bit for bit (cells differ at weak regularization, C > 1e-4). Rerun that sweep
+# at 18 to reproduce it. Multi-hot labels: each one-vs-rest label fit runs at
 # protocols.OVR_FIT_THREADS inside _CountingLR regardless. The count is stamped in every block
 # (`compute`, block_compute) and run_select prints a NOTE when a sweep mixes counts (rule 8;
 # review 2026-10-16).

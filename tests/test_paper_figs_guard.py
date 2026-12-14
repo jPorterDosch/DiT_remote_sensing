@@ -279,6 +279,20 @@ def test_prompt_grid_end_to_end(prompt_root):
     assert len(json.load(open(f"{PF.OUT}/all_rows.json"))["rows"]) == 3
 
 
+def test_prompt_grid_label_override(prompt_root):
+    import json
+
+    keys = (*PROMPT_KEYS, "proj s42")
+    for k in keys:
+        _prompt_run(prompt_root, k)
+    PF.fig_prompt_grid(keys, name="relabelled", root=str(prompt_root), n_boot=200, labels={"proj": "TGFS"})
+    cols = json.load(open(f"{PF.OUT}/relabelled.json"))["columns"]
+    assert [c["label"] for c in cols] == ["Pretrained", "FM-only", "Semantic-only", "Joint", "TGFS"]
+    # a typo in the override must stop the figure, not pass silently
+    with pytest.raises(SystemExit, match="label override for arms not in the figure"):
+        PF.fig_prompt_grid(PROMPT_KEYS, root=str(prompt_root), n_boot=200, labels={"proj": "TGFS"})
+
+
 @pytest.mark.parametrize("over", [{"guidance": 1.0}, {"steps": 4}, {"seed": 1}, {"noise": "another rule"}])
 def test_prompt_sampling_mismatch_fails(prompt_root, over):
     for k in PROMPT_KEYS[:3]:
@@ -356,3 +370,55 @@ def test_prompt_grid_without_flagged_rows_needs_indices(prompt_root):
         PF.fig_prompt_grid(PROMPT_KEYS, root=str(prompt_root), n_boot=200)
     with pytest.raises(SystemExit, match="not distinct indices"):
         PF.fig_prompt_grid(PROMPT_KEYS, idx=(0, 7), root=str(prompt_root), n_boot=200)
+
+
+def test_gap_closed_is_a_share_of_the_teacher_lead():
+    assert PF.gap_closed(95.0, 90.0, 100.0) == pytest.approx(0.5)
+    assert PF.gap_closed(88.0, 90.0, 100.0) == pytest.approx(-0.2)
+
+
+@pytest.mark.parametrize("teacher", [90.5, 90.0, 87.0])
+def test_gap_closed_is_refused_without_a_teacher_lead(teacher):
+    # a lead under one point, no lead, and a teacher that trails the frozen backbone
+    assert PF.gap_closed(95.0, 90.0, teacher) is None
+
+
+def test_gap_closed_stops_on_a_non_finite_score():
+    with pytest.raises(SystemExit, match="non-finite"):
+        PF.gap_closed(float("nan"), 90.0, 100.0)
+
+
+def _sweep_rows(blocks=(4, 8), candidates=("t100", "concat9t"), cs=(0.01, 0.1)):
+    return [
+        {"k": k, "candidate": c, "C": C, "val_acc": 0.5 + 0.01 * i + 0.1 * j + C}
+        for i, k in enumerate(blocks)
+        for j, c in enumerate(candidates)
+        for C in cs
+    ]
+
+
+def test_sweep_grid_takes_the_best_c_per_cell():
+    grid, n_c = PF.sweep_grid(_sweep_rows(), blocks=[4, 8], candidates=["t100", "concat9t"])
+    assert n_c == 2 and grid.shape == (2, 2)
+    assert grid[1, 1] == pytest.approx(100 * (0.5 + 0.01 + 0.1 + 0.1))
+    assert grid[0, 0] == pytest.approx(100 * (0.5 + 0.1))
+
+
+def test_sweep_grid_refuses_a_missing_cell():
+    rows = [r for r in _sweep_rows() if not (r["k"] == 8 and r["candidate"] == "t100")]
+    with pytest.raises(SystemExit, match="no rows for block 8 candidate t100"):
+        PF.sweep_grid(rows, blocks=[4, 8], candidates=["t100", "concat9t"])
+
+
+def test_sweep_grid_refuses_a_cell_on_another_c_grid():
+    rows = [r for r in _sweep_rows() if not (r["k"] == 8 and r["candidate"] == "t100" and r["C"] == 0.1)]
+    with pytest.raises(SystemExit, match="C grid"):
+        PF.sweep_grid(rows, blocks=[4, 8], candidates=["t100", "concat9t"])
+
+
+def test_sweep_grid_refuses_duplicates_and_unknown_cells():
+    rows = _sweep_rows()
+    with pytest.raises(SystemExit, match="duplicate"):
+        PF.sweep_grid(rows + rows[:1], blocks=[4, 8], candidates=["t100", "concat9t"])
+    with pytest.raises(SystemExit, match="unexpected cell"):
+        PF.sweep_grid(rows, blocks=[4], candidates=["t100", "concat9t"])
