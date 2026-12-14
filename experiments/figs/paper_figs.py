@@ -191,7 +191,9 @@ CURVE_NAMES = {  # matrix model -> the paper's name for the arm; colours and lin
     "flux-fm": "FM-only",
     "flux-naive": "Joint",
     "flux-proj": "TGFS",
-    "flux-proj-shufbatch": "Shuffled-teacher control",
+    # the step-20,000 checkpoint, AFTER the control's loss burst (So2Sat 100 %: 26.9 here, 59.3 at step 7,000 =
+    # flux-proj-shufbatch-step7k); the label says so, so the curve is not read as "a shuffled teacher destroys features"
+    "flux-proj-shufbatch": "Shuffled-teacher control (post-burst)",
 }
 
 
