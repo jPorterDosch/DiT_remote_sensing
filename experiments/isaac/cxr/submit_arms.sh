@@ -16,10 +16,11 @@
 #   web       ARM=proj  dinov3_vit7b16_web (teacher ablation)
 # 20,000 steps, batch 2 x accumulation 4, LR 1e-3, warm-up 100, LoRA rank 4 / alpha 16, k = 28,
 # t grid 100..900 with weights 1 1 1 1 1 1 1 0.5 0.5, guidance 1.0, 224 px, checkpoints every 500,
-# snapshots every 2,000 (the quality curve, quality_curve.sbatch). Jobs run at --nice=6000 so they
-# queue behind the user's own jobs (age priority outweighs nice 100-130).
+# snapshots every 2,000 (the quality curve, quality_curve.sbatch). Jobs run at --nice=$NICE (default 0;
+# NICE=6000 queues them behind the user's own jobs and every other user's: age priority outweighs 100-130).
 # ============================================================================
 set -euo pipefail
+NICE="${NICE:-0}"
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 
 source experiments/isaac/cxr/arms.sh  # MEDSIGLIP, WEB, ARMS, COMMON, arm_env, check_clean_env
@@ -37,7 +38,7 @@ mkdir -p logs
 if [ "$DO_SMOKE" = 1 ]; then
     [ "${#WANT[@]}" -le 1 ] || { echo "FATAL: --smoke runs one arm" >&2; exit 1; }
     arm="${WANT[0]:-proj}"
-    cmd=(sbatch --nice=6000 --time=2:00:00 --job-name="cxr14-train-smoke-$arm"
+    cmd=(sbatch --nice="$NICE" --time=2:00:00 --job-name="cxr14-train-smoke-$arm"
          "--export=ALL,CORPUS=cxr14,SMOKE=1,$(arm_env "$arm")" experiments/isaac/git10m/train.sbatch)
     echo "${cmd[*]}"
     [ "$DO_SUBMIT" = 1 ] && "${cmd[@]}"
@@ -45,7 +46,7 @@ if [ "$DO_SMOKE" = 1 ]; then
 fi
 [ "${#WANT[@]}" -gt 0 ] || WANT=("${ARMS[@]}")
 for arm in "${WANT[@]}"; do
-    cmd=(sbatch --nice=6000 --job-name="cxr14-train-$arm" "--export=ALL,$COMMON,$(arm_env "$arm")" experiments/isaac/git10m/train.sbatch)
+    cmd=(sbatch --nice="$NICE" --job-name="cxr14-train-$arm" "--export=ALL,$COMMON,$(arm_env "$arm")" experiments/isaac/git10m/train.sbatch)
     echo "${cmd[*]}"
     [ "$DO_SUBMIT" = 1 ] && "${cmd[@]}"
 done

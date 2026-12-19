@@ -23,6 +23,7 @@ export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}  # ISAAC's submit filter requires 
 set -euo pipefail
 cd "${ROOT:?}"
 : "${ARM_NAME:?}" "${SEG_JOB:?}" "${SEGMENT:?}" "${MAX_SEGMENTS:?}" "${EXPORT_FILE:?}" "${TRAIN_PART:?}" "${BLOCKS:?}"
+NICE="${NICE:-0}"  # sbatch --nice for every job this chain submits (arm_chain.sh passes it)
 EXPORT_ARG="$(cat "$EXPORT_FILE")"
 [[ "$EXPORT_ARG" == --export=ALL,* ]] || { echo "FATAL: $EXPORT_FILE does not hold an --export=ALL,... argument" >&2; exit 1; }
 # the dispatcher and the next segment must not inherit this 1-CPU job's SLURM_* (see arm_dispatch.sbatch)
@@ -36,7 +37,7 @@ echo "arm $ARM_NAME segment $SEGMENT job $SEG_JOB state $STATE log $LOG" | tee -
 
 if grep -q '^CXR14_TRAIN_OK ' "$LOG"; then
     echo "segment $SEGMENT finished training: dispatching follow-up stages" | tee -a "$REC"
-    export ARM_NAME TRAIN_JOB="$SEG_JOB" BLOCKS ROOT
+    export ARM_NAME TRAIN_JOB="$SEG_JOB" BLOCKS ROOT NICE
     exec bash experiments/isaac/cxr/arm_dispatch.sbatch
 fi
 
@@ -71,12 +72,12 @@ submit() {
 }
 # shellcheck disable=SC2206  # TRAIN_PART is a flag list
 PART=($TRAIN_PART)
-NEXT="$(submit --nice=6000 "${PART[@]}" --job-name="cxr14-train-$ARM_NAME" \
+NEXT="$(submit --nice="$NICE" "${PART[@]}" --job-name="cxr14-train-$ARM_NAME" \
     "$EXPORT_ARG,RESUME=$CKPT" experiments/isaac/git10m/train.sbatch)" \
     || { echo "FATAL: next segment not submitted; resume by hand with RESUME=$CKPT" | tee -a "$REC" >&2; exit 1; }
-LINK="$(sbatch --parsable --nice=6000 --dependency="afterany:$NEXT" -p short -q short -t 3:00:00 -c 1 --mem=2G \
+LINK="$(sbatch --parsable --nice="$NICE" --dependency="afterany:$NEXT" -p short -q short -t 3:00:00 -c 1 --mem=2G \
     -J "cxr14-link-$ARM_NAME" -o "logs/%x-%j.out" \
-    --export=ALL,ARM_NAME="$ARM_NAME",MAX_SEGMENTS="$MAX_SEGMENTS",TRAIN_PART="$TRAIN_PART",BLOCKS="$BLOCKS",ROOT="$ROOT",SEG_JOB="$NEXT",SEGMENT="$((SEGMENT + 1))",EXPORT_FILE="$EXPORT_FILE" \
+    --export=ALL,NICE="$NICE",ARM_NAME="$ARM_NAME",MAX_SEGMENTS="$MAX_SEGMENTS",TRAIN_PART="$TRAIN_PART",BLOCKS="$BLOCKS",ROOT="$ROOT",SEG_JOB="$NEXT",SEGMENT="$((SEGMENT + 1))",EXPORT_FILE="$EXPORT_FILE" \
     experiments/isaac/cxr/arm_link.sbatch)"
 echo "segment $((SEGMENT + 1)): training $NEXT, link ${LINK%%;*}" | tee -a "$REC"
 echo "CXR14_LINK_OK $ARM_NAME"
