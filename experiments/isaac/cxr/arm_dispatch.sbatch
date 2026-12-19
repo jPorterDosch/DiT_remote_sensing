@@ -2,7 +2,7 @@
 # ============================================================================
 # Second link of experiments/isaac/cxr/arm_chain.sh (submitted by it with --dependency=afterok on the
 # training job; not meant to be submitted by hand). Reads the finished run from the training log, checks
-# it, and submits the arm's three follow-up stages at --nice=6000:
+# it, and submits the arm's three follow-up stages at --nice=$NICE (default 0):
 #   curve       cxr/quality_curve.sbatch RUN_DIR=<run>
 #   extraction  git10m/extract_ckpt.sbatch --array=0-2 (chestxray14, chexpert, vindr_cxr_kaggle), BLOCKS
 #   generation  git10m/gen_eval.sbatch CORPUS=cxr14 N=5000
@@ -20,6 +20,7 @@ export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}  # ISAAC's submit filter requires 
 set -euo pipefail
 cd "${ROOT:?}"
 : "${ARM_NAME:?}" "${TRAIN_JOB:?}" "${BLOCKS:?}"
+NICE="${NICE:-0}"
 # --export=ALL would hand this 1-CPU job's SLURM_* (SLURM_CPUS_PER_TASK=1 -> OMP_NUM_THREADS=1, job name,
 # array ids) to the children: clear them so each child sees only its own allocation's.
 while read -r v; do unset "$v"; done < <(compgen -e | grep '^SLURM_')
@@ -68,16 +69,16 @@ submit() {
     rm -f "$err"; echo "FATAL: still over the QOS submit limit at the deadline; see $REC for what was submitted" >&2; return 1
 }
 
-CURVE="$(submit --nice=6000 --job-name="cxr14-curve-$ARM_NAME" \
-    --export=ALL,RUN_DIR="$RUN_DIR"$SMOKE_ENV experiments/isaac/cxr/quality_curve.sbatch)"
+CURVE="$(submit --nice="$NICE" --job-name="cxr14-curve-$ARM_NAME" \
+    --export=ALL,NICE="$NICE",RUN_DIR="$RUN_DIR"$SMOKE_ENV experiments/isaac/cxr/quality_curve.sbatch)"
 echo "curve_job=$CURVE" | tee -a "$REC"
 # 2 days: ChestX-ray14's 43,596 images x 14 blocks x 9 t x ensemble 8 take ~37 h on an H100 (measured
 # 2026-12-08: train 13.5 h, val 2 h, test ~22 h at 3.05 s/image); extract_ckpt.sbatch's own default is 30 h
-EXTRACT="$(submit --nice=6000 -t 2-00:00:00 --job-name="cxr14-eval-$ARM_NAME" --array=0-2 \
+EXTRACT="$(submit --nice="$NICE" -t 2-00:00:00 --job-name="cxr14-eval-$ARM_NAME" --array=0-2 \
     --export=ALL,CKPT="$CKPT",EXTRACT_DATASETS="chestxray14 chexpert vindr_cxr_kaggle",BLOCKS="$BLOCKS"$SMOKE_ENV \
     experiments/isaac/git10m/extract_ckpt.sbatch)"
 echo "extract_array=$EXTRACT" | tee -a "$REC"
-GEN="$(submit --nice=6000 --job-name="cxr14-gen-eval-$ARM_NAME" \
+GEN="$(submit --nice="$NICE" --job-name="cxr14-gen-eval-$ARM_NAME" \
     --export=ALL,CORPUS=cxr14,CKPT="$CKPT",N="$N" experiments/isaac/git10m/gen_eval.sbatch)"
 echo "gen_eval_job=$GEN" | tee -a "$REC"
 echo "fill eval/matrix_specs/phase13_cxr.json: <RUN_${ARM_NAME}> = $(basename "$RUN_DIR")" | tee -a "$REC"

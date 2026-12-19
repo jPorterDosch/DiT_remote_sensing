@@ -138,8 +138,9 @@ done
 # The probe fits (13 steps x 10 views x 9 C, one-vs-rest) are CPU work: a separate CPU job, so this A40
 # never idles through them (ISAAC cancels a GPU idle for 120 min). It reads the cache list written here.
 printf '%s\n' "${CACHES[@]}" > "$BASE/caches.txt"
+NICE="${NICE:-0}"
 SCORE_PART=()  # campus (the script's default; long is ~a week deep); a smoke's few hundred images fit short
 [ "${SMOKE:-0}" = 1 ] && SCORE_PART=(-p short -q short -t 1:00:00)
-SCORE_JOB="$(sbatch --parsable --nice=6000 "${SCORE_PART[@]}" --job-name="cxr14-curve-score${TAG}" \
+SCORE_JOB="$(sbatch --parsable --nice="$NICE" "${SCORE_PART[@]}" --job-name="cxr14-curve-score${TAG}" \
     --export=ALL,BASE="$BASE",TS="$TS",DATASET="$DATASET" experiments/isaac/cxr/quality_curve_score.sbatch)"
 echo "extraction done; CPU scoring job $SCORE_JOB (logs/cxr14-curve-score${TAG}-$SCORE_JOB.out, success line CXR_CURVE_OK)"
