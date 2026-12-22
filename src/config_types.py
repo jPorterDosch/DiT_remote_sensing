@@ -184,6 +184,16 @@ class AlignConfig:
     # Projector-only microbatches before step 0 (LoRA frozen; identical in every arm) so the
     # semantic gradient at step 0 goes through a trained readout, not a random one.
     proj_warmup_steps: int = 100
+    # Global-norm clip of the combined LoRA gradient before the optimizer step. 1.0 was hardwired in
+    # tasks/train_diffusion.py until 2026-12-19 and every run to that date used it; it is about 16x
+    # the typical norm (median 0.06 on cxr14), so it binds only inside a loss burst (228 of 20,000
+    # steps in the cxr14 web run) and does not prevent one. 0 = no clipping. The logged
+    # step/grad_norm is always the norm BEFORE clipping.
+    max_grad_norm: float = 1.0
+    # Global-norm clip of the projector's accumulated gradient before its own optimizer step.
+    # 0 = unclipped, the behaviour of every run to 2026-12-19 (the projector takes the raw semantic
+    # gradient, which spikes 30-170x at a burst onset).
+    proj_max_grad_norm: float = 0.0
     # Unit of the one-sided projection: per DiT block or the whole LoRA vector.
     proj_scope: str = "block"
     # Relative tolerances of the executed verifiers (fp64 dots): the projected gradient, and the
@@ -285,6 +295,10 @@ class AlignConfig:
         d = {k: v for k, v in self.__dict__.items() if k not in self.LOGGING_ONLY}
         if not self.stop_step:
             d.pop("stop_step")  # off = the pre-2026-10-23 identity
+        if self.max_grad_norm == 1.0:
+            d.pop("max_grad_norm")  # the hardwired pre-2026-12-19 value = that identity, byte for byte
+        if not self.proj_max_grad_norm:
+            d.pop("proj_max_grad_norm")  # off = the pre-2026-12-19 identity
         if not self.target_shuffle:
             # Off = the pre-2026-10-16 identity, byte for byte: the run names of the three arms
             # and the resume-identity check of the runs in flight must not move.

@@ -19,6 +19,21 @@ def seed_all(seed: int) -> None:
         torch.backends.cudnn.deterministic = True
         # Avoid nondeterministic algorithms
         torch.backends.cudnn.benchmark = False
+    # Diagnostic (default off, so every existing run is unchanged): ask torch for deterministic
+    # algorithms and warn on each operation that has none. Needs CUBLAS_WORKSPACE_CONFIG=:4096:8
+    # in the environment before CUDA starts.
+    if os.environ.get("TORCH_DETERMINISTIC") == "1":
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        print(f"[diag] deterministic algorithms enabled={torch.are_deterministic_algorithms_enabled()}", flush=True)
+    # Diagnostic (default off): attention through the plain math kernel only, to test whether the
+    # fast scaled_dot_product_attention kernels are the nondeterministic backward operation.
+    if os.environ.get("SDP_MATH_ONLY") == "1":
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_mem_efficient_sdp(False)
+        if hasattr(torch.backends.cuda, "enable_cudnn_sdp"):
+            torch.backends.cuda.enable_cudnn_sdp(False)
+        torch.backends.cuda.enable_math_sdp(True)
+        print("[diag] scaled_dot_product_attention: math kernel only", flush=True)
 
 
 def seed_worker(worker_id) -> None:
