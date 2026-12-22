@@ -27,6 +27,7 @@ the parameters are fp32, and gradproj.check_fp32_params is executed around every
 
 from __future__ import annotations
 
+import os
 import time
 from collections import OrderedDict
 
@@ -175,6 +176,11 @@ class AlignState:
         self.proj_names = [n for n, _ in self.projector.named_parameters()]
         self.proj_params = list(self.projector.parameters())
         self.opt_proj = torch.optim.AdamW(self.proj_params, lr=cfg.proj_lr, weight_decay=0.0)
+        self.diag = os.environ.get("ALIGN_DIAG") == "1"  # per-step [diag] lines; changes no number
+        # Diagnostic: repeat each backward on the SAME graph for the first N microbatches, report
+        # how far the two gradients differ, then stop the job (never set in a real run).
+        self.diag_repeat = int(os.environ.get("ALIGN_DIAG_REPEAT", "0"))
+        self._diag: dict = {}
         self.w = 0.0 if cfg.arm == "fm" else cfg.weight
         self.w_fm = 0.0 if cfg.arm == "sem" else 1.0  # the sem arm: g_FM measured, never applied
         self.n_rows = len(self.blocks) + 1  # + global row
@@ -198,6 +204,8 @@ class AlignState:
             return x
         if self.discard:
             x = x.index_fill(-1, torch.tensor(self.discard, device=x.device), 0.0)
+        if self.diag:  # smallest per-token std entering the LayerNorm (its gradient scales with 1 / std)
+            self._diag["feat_std_min"] = min(self._diag.get("feat_std_min", float("inf")), float(x.detach().std(-1).min()))
         x = F.layer_norm(x, (x.shape[-1],), eps=1e-6)
         if self.cfg.feat == "ln":
             return x
@@ -232,9 +240,12 @@ class AlignState:
                     "align.target_shuffle='batch' needs batches of >= 2 images (a 1-row batch would align to itself)"
                 )
             z = z.roll(1, dims=0)
-        cos = F.cosine_similarity(
-            self.projector(self.features(feat_tokens, mod)), z.float(), dim=-1
-        )  # (B, T)
+        pred = self.projector(self.features(feat_tokens, mod))
+        if self.diag:  # smallest projector-output token norm (the cosine's gradient scales with 1 / norm)
+            pn = pred.detach().float().norm(dim=-1)
+            self._diag["proj_out_norm_min"] = min(self._diag.get("proj_out_norm_min", float("inf")), float(pn.min()))
+            self._diag["proj_out_norm_med"] = float(pn.median())
+        cos = F.cosine_similarity(pred, z.float(), dim=-1)  # (B, T)
         unweighted = -cos.mean()
         if w_img is None:
             return (unweighted, unweighted) if return_unweighted else unweighted
@@ -253,6 +264,35 @@ class AlignState:
         d_pr = dict(zip(self.proj_names, g_al[len(self.params) :]))
         return d_fm, d_al, d_pr
 
+    def _repeat_report(self, flow_loss: torch.Tensor, align_loss: torch.Tensor) -> None:
+        """Diagnostic (ALIGN_DIAG_REPEAT=N): backward twice through one graph, so any difference is
+        nondeterminism of the backward pass alone (same weights, same forward, same process)."""
+        for tag, loss, params, names in (
+            ("flow", flow_loss, self.params, self.names),
+            ("align", align_loss, self.params + self.proj_params, self.names + self.proj_names),
+        ):
+            g1 = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
+            g2 = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
+            rows = []
+            for n, a, b in zip(names, g1, g2):
+                if a is None:
+                    continue
+                a, b = a.detach().double(), b.detach().double()
+                rows.append((n, float((a - b).norm()), float(a.norm()), bool(torch.equal(a, b))))
+            tot_d = sum(r[1] ** 2 for r in rows) ** 0.5
+            tot_n = sum(r[2] ** 2 for r in rows) ** 0.5
+            diff = [r for r in rows if not r[3]]
+            print(
+                f"[diag-repeat] micro={self.n_micro} loss={tag} tensors={len(rows)} differ={len(diff)} "
+                f"rel_diff={tot_d / max(tot_n, 1e-30):.3e}",
+                flush=True,
+            )
+            for n, d, nn_, _ in diff[:4] + diff[-4:]:
+                print(f"[diag-repeat]    {n} rel={d / max(nn_, 1e-30):.3e}", flush=True)
+        self.diag_repeat -= 1
+        if self.diag_repeat == 0:
+            raise SystemExit("[diag-repeat] done")
+
     def _clear(self):
         self.acc_fm: OrderedDict | None = None
         self.acc_al: OrderedDict | None = None
@@ -261,6 +301,8 @@ class AlignState:
 
     def accumulate(self, flow_loss: torch.Tensor, align_loss: torch.Tensor) -> None:
         """One microbatch: the caller has already divided both losses by the accumulation count."""
+        if self.diag_repeat:
+            self._repeat_report(flow_loss, align_loss)
         d_fm, d_al, d_pr = self.two_grads(flow_loss, align_loss)
         f_fm, f_al = GP.flatten(self.groups, d_fm), GP.flatten(self.groups, d_al)
         if self.acc_fm is None:
@@ -360,6 +402,27 @@ class AlignState:
         stats.sc["cos_update"][step] = float(GP.stats(delta, self._acc_fm_applied)["cos"][-1])
         for n, p in self.projector.named_parameters():
             p.grad = self.acc_pr[n]
+        if self.diag:
+            # ALIGN_DIAG=1 (burst replay, 2026-12-19): one line per optimizer step, nothing stored.
+            # proj_gnorm is the projector gradient norm BEFORE any clipping; the minima cover every
+            # align_loss call since the previous line (training microbatches, validation, measurement).
+            gn = float(torch.sqrt(sum((p.grad.float() ** 2).sum() for p in self.proj_params if p.grad is not None)))
+            wn = float(torch.sqrt(sum((p.detach().float() ** 2).sum() for p in self.proj_params)))
+            ln = float(torch.sqrt(sum((p.detach().float() ** 2).sum() for p in self.params)))
+            d = self._diag
+            print(
+                f"[diag] step={step + 1} proj_gnorm={gn:.6g} proj_wnorm={wn:.6g} lora_wnorm={ln:.6g} "
+                f"proj_out_norm_min={d.get('proj_out_norm_min', float('nan')):.6g} "
+                f"proj_out_norm_med={d.get('proj_out_norm_med', float('nan')):.6g} "
+                f"feat_std_min={d.get('feat_std_min', float('nan')):.6g}",
+                flush=True,
+            )
+            self._diag = {}
+        # DIAG_PROJ_CLIP (default unset): diagnostic override that leaves the config, run name and
+        # resume identity untouched, so a replay from a checkpoint of an unclipped run can test it.
+        pmax = float(os.environ.get("DIAG_PROJ_CLIP", self.cfg.proj_max_grad_norm))
+        if pmax > 0:
+            torch.nn.utils.clip_grad_norm_(self.proj_params, max_norm=pmax)
         self.opt_proj.step()
         self.opt_proj.zero_grad(set_to_none=True)
         self._clear()

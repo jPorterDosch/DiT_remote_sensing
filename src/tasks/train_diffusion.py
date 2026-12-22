@@ -1622,7 +1622,12 @@ class FinetuneDiffusionTask:
                     except RuntimeError as e:
                         _fail(str(e))
                     before = [p.detach().clone() for p in align.params]
-                gn = torch.nn.utils.clip_grad_norm_(trainable_params, max_norm=1.0)
+                # align.max_grad_norm (1.0 = the value hardwired here until 2026-12-19; 0 = off: an
+                # infinite bound still returns the norm). Without alignment the clip stays 1.0.
+                max_gn = cfg.align.max_grad_norm if align is not None else 1.0
+                # DIAG_LORA_CLIP (default unset): diagnostic override, same contract as DIAG_PROJ_CLIP.
+                max_gn = float(os.environ.get("DIAG_LORA_CLIP", max_gn))
+                gn = torch.nn.utils.clip_grad_norm_(trainable_params, max_norm=max_gn if max_gn > 0 else float("inf"))
                 if align is not None and not torch.isfinite(gn):
                     _fail(f"non-finite gradient norm at step {global_step + 1}")
                 lr_used = scheduler.get_last_lr()[

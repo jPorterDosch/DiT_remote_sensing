@@ -153,6 +153,7 @@ CD_FLAG=--cd; [ "${CD:-1}" = 1 ] || CD_FLAG=--no-cd
 ARGS=(--task finetune-diffusion --model.name flux --model.ensemble-size 1
       "${CORPUS_ARGS[@]}"
       --align.arm "$ARM" --align.target "${ALIGN_TARGET:-dinov3_vit7b16_sat}" --align.weight "${ALIGN_WEIGHT:-0.5}"
+      --align.max-grad-norm "${GRAD_CLIP:-1.0}" --align.proj-max-grad-norm "${PROJ_GRAD_CLIP:-0}"
       --align.proj-scope block --align.meas-t 100 260 420 580 740 900 --align.feat "${ALIGN_FEAT:-ditf}"
       --align.t-weights ${T_WEIGHTS:-1 1 1 1 1 1 1 0.5 0.5}
       ${SEM_T_WEIGHTS:+--align.sem-t-weights $SEM_T_WEIGHTS}
