@@ -83,7 +83,7 @@
     {
       "name": "flux-fm",
       "kind": "flux",
-      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_fm>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-fm_k*.npz",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/cxr14_flux_dbc688bf+42+fm-c3ab2221/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-fm_k*.npz",
       "view": null,
       "expect": {
         "extraction_mode": "ONESHOT",
@@ -96,7 +96,7 @@
     {
       "name": "flux-sem",
       "kind": "flux",
-      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_sem>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-sem_k*.npz",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/cxr14_flux_dbc688bf+42+sem-0d00b685/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-sem_k*.npz",
       "view": null,
       "expect": {
         "extraction_mode": "ONESHOT",
@@ -109,7 +109,7 @@
     {
       "name": "flux-proj",
       "kind": "flux",
-      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_proj>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/cxr14_flux_dbc688bf+42+proj-c2e3816d/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
       "view": null,
       "expect": {
         "extraction_mode": "ONESHOT",
@@ -122,7 +122,7 @@
     {
       "name": "flux-semt-lo",
       "kind": "flux",
-      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_semt-lo>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/cxr14_flux_dbc688bf+42+proj-ec94f6a2/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
       "view": null,
       "expect": {
         "extraction_mode": "ONESHOT",
@@ -135,7 +135,7 @@
     {
       "name": "flux-semt-hi",
       "kind": "flux",
-      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/<RUN_semt-hi>/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
+      "features": "/lustre/isaac24/scratch/jdosch1/DiT_remote_sensing/datasets/cxr/feats/git10m_eval/cxr14_flux_dbc688bf+42+proj-c521c18b/{dataset}/*/multistep_{split}_feats_oneshot_g1.0_lora-proj_k*.npz",
       "view": null,
       "expect": {
         "extraction_mode": "ONESHOT",
