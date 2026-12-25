@@ -170,6 +170,15 @@ class AlignState:
         if len(self.blocks) != NUM_BLOCKS:
             raise RuntimeError(f"LoRA covers {len(self.blocks)} blocks, expected {NUM_BLOCKS}")
         self.target = target if target is not None else build_target(cfg.target, self.device)
+        self.target_mean = None  # AlignConfig.target_center: (D,) or (T, D), subtracted from every target
+        if cfg.target_center:
+            with np.load(cfg.target_center) as f:
+                mu, mu_target = f["mean"], str(f["target"])
+            if mu_target != self.target.name:
+                raise ValueError(f"align.target_center was computed for {mu_target!r}, the target is {self.target.name!r}")
+            if mu.ndim not in (1, 2) or mu.shape[-1] != self.target.dim or not np.isfinite(mu).all():
+                raise ValueError(f"align.target_center mean has shape {mu.shape}, expected (D,) or (T, D), D={self.target.dim}")
+            self.target_mean = torch.from_numpy(mu.astype(np.float32)).to(self.device)
         self.projector = Projector(flux.hidden_size, cfg.proj_hidden, self.target.dim, cfg.proj_arch).to(
             self.device
         )
@@ -191,7 +200,12 @@ class AlignState:
     @torch.no_grad()
     def target_patches(self, imgs: torch.Tensor, n_tokens: int) -> torch.Tensor:
         """(B, n_tokens, D) frozen target tokens of the clean images (in [-1, 1])."""
-        return match_grid(self.target.patches(imgs), n_tokens)
+        z = match_grid(self.target.patches(imgs), n_tokens)
+        if self.target_mean is None:
+            return z
+        if self.target_mean.ndim == 2 and self.target_mean.shape[0] != n_tokens:
+            raise RuntimeError(f"align.target_center holds {self.target_mean.shape[0]} positions, the grid has {n_tokens}")
+        return z.float() - self.target_mean
 
     def features(self, feat_tokens: torch.Tensor, mod=None) -> torch.Tensor:
         """What the projector reads (AlignConfig.feat). ditf: per token, the massive-activation
@@ -516,6 +530,7 @@ class AlignState:
             "k": self.k,
             "target": self.target.describe(),
             "target_shuffle": self.cfg.target_shuffle,
+            "target_center": self.cfg.target_center,
             "projector": {"arch": self.projector.arch, "params": sum(p.numel() for p in self.proj_params)},
             "lora_params": sum(p.numel() for p in self.params),
         }

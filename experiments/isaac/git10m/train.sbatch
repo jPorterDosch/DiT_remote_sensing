@@ -24,6 +24,8 @@
 #              aligned to another image's DINO tokens, everything else identical; run it with the SAME
 #              ARM / ALIGN_FEAT / SEED as the arm it controls -- a control that gains downstream means
 #              the instrument is broken, CLAUDE.md rule 2). New align hash, so its own run dir.
+#   TARGET_CENTER=<npz>  centred teacher targets (--align.target-center): the frozen training-corpus mean
+#              token written by target_mean.py is subtracted from every target. New align hash, own run dir.
 #   CD=0       keep the massive-activation channels (--no-cd) in the aligned features AND in every
 #              extraction from the checkpoint (default 1 = --cd, the matrix protocol); own config hash
 #   K          aligned block (default 28: the semantic loss reaches blocks 0-27; 56 = the last block, so
@@ -187,6 +189,7 @@ else
     [ -n "${RESUME:-}" ] && ARGS+=(--align.resume "$RESUME")
 fi
 [ "${TARGET_SHUFFLE:-0}" = 1 ] && ARGS+=(--align.target-shuffle batch)
+[ -n "${TARGET_CENTER:-}" ] && ARGS+=(--align.target-center "$TARGET_CENTER")
 [ -n "${STOP_STEP:-}" ] && ARGS+=(--align.stop-step "$STOP_STEP")
 # shellcheck disable=SC2206
 EXTRA_ARGS=(${EXTRA:-})

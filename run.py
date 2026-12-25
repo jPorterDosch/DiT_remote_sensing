@@ -449,6 +449,8 @@ class RunConfig:
             raise ValueError(f"align.target_shuffle must be '' or 'batch', got {self.align.target_shuffle!r}")
         if self.align.target_shuffle and not self.align.arm:  # rule 10: set-but-unhonored raises
             raise ValueError("align.target_shuffle is only honored with align.arm set")
+        if self.align.target_center and not self.align.arm:  # rule 10: set-but-unhonored raises
+            raise ValueError("align.target_center is only honored with align.arm set")
         if self.align.target_shuffle and self.batch_size < 2:
             raise ValueError(
                 "align.target_shuffle='batch' needs --batch-size >= 2 (a 1-row batch rolls onto itself)"
