@@ -64,6 +64,7 @@ def _ckpt_provenance(path: str) -> dict:
         if isinstance(al.get("target_info"), dict)
         else al.get("target"),
         "target_shuffle": al.get("target_shuffle", ""),
+        "target_center": al.get("target_center", ""),
         "weight": al.get("weight"),
         "lora_rank": (ck.get("cfg") or {}).get("lora_rank"),
         "weights": f"flux-dev+lora:{al.get('arm')}",

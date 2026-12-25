@@ -1,3 +1,4 @@
+import hashlib
 import math
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -173,6 +174,15 @@ class AlignConfig:
     # an unrelated scene. Needs batches of >= 2 rows: AlignState refuses a 1-row batch, which
     # would roll onto itself and silently un-shuffle.
     target_shuffle: str = ""
+    # Centred teacher targets (2026-12-21). "" = off (targets as the teacher emits them). Otherwise the
+    # path of an .npz written by experiments/isaac/git10m/target_mean.py whose `mean` is the frozen
+    # mean teacher token of the TRAINING corpus on the student's token grid: shape (D,) = one global
+    # mean, (T, D) = one mean per grid position. It is subtracted from every target token before the
+    # cosine, so an image-independent projector output can no longer score (MedSigLIP tokens on
+    # ChestX-ray14 have cosine 0.988 to their mean direction; a per-position constant still reaches
+    # 0.48 after the global mean is removed, 0.09 after the per-position mean; diagnostic job
+    # 6794294). Part of the identity by content (sha256), so its own run dir.
+    target_center: str = ""
     # Fixed w in g_FM + w * g_SEM (REPA default 0.5). A per-step norm-matched weight was removed
     # on 2026-10-10: it optimizes no fixed objective and amplifies noise as |g_SEM| shrinks.
     weight: float = 0.5
@@ -303,6 +313,11 @@ class AlignConfig:
             # Off = the pre-2026-10-16 identity, byte for byte: the run names of the three arms
             # and the resume-identity check of the runs in flight must not move.
             d.pop("target_shuffle")
+        if not self.target_center:
+            d.pop("target_center")  # off = the pre-2026-12-21 identity
+        else:  # by content, not by path: moving the file keeps the run, rewriting it does not
+            with open(self.target_center, "rb") as f:
+                d["target_center"] = hashlib.sha256(f.read()).hexdigest()
         d["meas_t"] = list(self.meas_t)
         d["t_weights"] = None if self.t_weights is None else [float(w) for w in self.t_weights]
         if self.sem_t_weights is None:

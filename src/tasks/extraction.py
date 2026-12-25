@@ -26,6 +26,8 @@ def lora_tag(al: dict | None) -> str:
         return "finetune"
     shuf = al.get("target_shuffle") or ""
     tag = f"{al['arm']}-shuf{shuf}" if shuf else al["arm"]
+    if al.get("target_center"):  # centred teacher targets (AlignConfig.target_center): own tag, same reason
+        tag = f"{tag}-ctr"
     # Alignment on/off branch (AlignConfig.stop_step, 2026-10-24): its own tag, so a branched run's
     # cache never passes a spec's expect.weights for the full arm. Absent / 0 = unchanged tag.
     stop = int(al.get("stop_step") or 0)

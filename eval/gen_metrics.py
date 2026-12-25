@@ -92,6 +92,47 @@ class InceptionFeatures:
         return np.concatenate(out, axis=0).astype(np.float64)
 
 
+XRV_WEIGHTS = "densenet121-res224-all"
+XRV_EXTRACTOR = f"torchxrayvision/{XRV_WEIGHTS}/pool1024/224bilinear-gray"
+
+
+class XRVFeatures:
+    """Chest X-ray domain features (N, 1024) for a second, declared Frechet distance ("FID_XRV",
+    reported next to the Inception FID for the CXR rows; added 2026-12-24).
+
+    Network: TorchXRayVision DenseNet-121 "densenet121-res224-all" (Cohen et al. 2022; trained on
+    NIH ChestX-ray14, PadChest, CheXpert, MIMIC-CXR, Google, OpenI and RSNA labels), pooled features
+    `features2` = relu + global average pool of the last dense block. Preprocessing follows the
+    library: one channel (mean of the three, our PNGs are grey stored as RGB), intensities mapped
+    from [0, 1] to [-1024, 1024], 224 x 224 (bilinear, antialiased). Same call contract as
+    InceptionFeatures. The library and its weight file are read from `pkg_dir` / `cache_dir` (scratch),
+    never from the training environment, so no running job sees a new package.
+    """
+
+    def __init__(self, device, pkg_dir: str, cache_dir: str, batch: int = 64):
+        import sys
+
+        if pkg_dir not in sys.path:
+            sys.path.insert(0, pkg_dir)
+        import torchxrayvision as xrv
+
+        self.device = torch.device(device)
+        self.net = xrv.models.DenseNet(weights=XRV_WEIGHTS, cache_dir=cache_dir).to(self.device).eval()
+        self.name = f"{XRV_EXTRACTOR}/xrv{xrv.__version__}"
+        self.batch = batch
+
+    @torch.no_grad()
+    def __call__(self, imgs) -> np.ndarray:
+        x = InceptionFeatures.to_float01(imgs)
+        out = []
+        for i in range(0, x.shape[0], self.batch):
+            b = x[i : i + self.batch].to(self.device).mean(dim=1, keepdim=True)
+            b = F.interpolate(b, size=(224, 224), mode="bilinear", align_corners=False, antialias=True)
+            b = (2.0 * b - 1.0) * 1024.0
+            out.append(self.net.features2(b).double().cpu().numpy())
+        return np.concatenate(out)
+
+
 def fid(fa: np.ndarray, fb: np.ndarray) -> float:
     """Frechet distance between Gaussians fitted to two feature sets (fp64; the standard
     sqrtm with the imaginary-part guard of Heusel et al.'s reference code)."""
