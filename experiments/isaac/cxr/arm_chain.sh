@@ -21,6 +21,8 @@
 # behind every other user: priority floor). Dry run by default.
 #
 #   bash experiments/isaac/cxr/arm_chain.sh <arm> [--submit]     arm: fm | sem | proj | semt-lo | semt-hi | web
+#                                    or a cell of the proj weight x centring grid: proj-w5 | proj-w20 | proj-ctr |
+#                                    proj-w20-ctr (weight 5 / 20, centred MedSigLIP targets; arms.sh)
 #   BLOCKS  hyphen list for the arm's extraction (default: the remote-sensing 14-block list, the full sweep)
 #
 # The chain record (job ids, run dir) is written to logs/cxr14-chain-<arm>-<train job>.txt by the dispatcher.
@@ -32,7 +34,6 @@ ROOT="$(pwd)"
 ARM_NAME="${1:?usage: arm_chain.sh <fm|sem|proj|semt-lo|semt-hi|web> [--submit]}"
 SUBMIT=0
 [ "${2:-}" = "--submit" ] && SUBMIT=1
-case "$ARM_NAME" in fm|sem|proj|semt-lo|semt-hi|web) ;; *) echo "FATAL: unknown arm $ARM_NAME" >&2; exit 2 ;; esac
 BLOCKS="${BLOCKS:-4-8-12-18-19-24-28-33-38-43-48-54-55-56}"
 # A40 segments by default (the smokes measured 38.4 GB peak, ~2.9 s per batch-2 x accum-2 step); the web arm's
 # 7B teacher does not fit an A40 (~49 GB at batch 2 on an H100): it gets an H100 segment.
@@ -44,8 +45,9 @@ NICE="${NICE:-0}"
 case "-$BLOCKS-" in *-28-*) ;; *) echo "FATAL: BLOCKS must include 28 (the probe's pinned block)" >&2; exit 2 ;; esac
 
 source experiments/isaac/cxr/arms.sh  # the arm definitions submit_arms.sh uses
+is_arm "$ARM_NAME" || { echo "FATAL: unknown arm $ARM_NAME (arms.sh: ${ARMS[*]} ${GRID_ARMS[*]})" >&2; exit 2; }
 check_clean_env
-EXPORT_ARG="--export=ALL,$COMMON,$(arm_env "$ARM_NAME")"
+EXPORT_ARG="--export=ALL,$(arm_export "$ARM_NAME")"
 echo "train:    sbatch --nice=$NICE $TRAIN_PART --job-name=cxr14-train-$ARM_NAME $EXPORT_ARG experiments/isaac/git10m/train.sbatch"
 echo "link:     after each segment: resume from ckpt.pt (max $MAX_SEGMENTS segments) or, when finished, dispatch"
 echo "dispatch: curve + extraction (BLOCKS=$BLOCKS, 3 datasets) + generation"
