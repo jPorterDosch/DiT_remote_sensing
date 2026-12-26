@@ -14,6 +14,8 @@
 #   semt-lo   ARM=proj  MedSigLIP, SEM_T_WEIGHTS="1 1 0 0 0 0 0 0 0"
 #   semt-hi   ARM=proj  MedSigLIP, SEM_T_WEIGHTS="0 0 0 0 0 0 1 1 1"
 #   web       ARM=proj  dinov3_vit7b16_web (teacher ablation)
+# Named only (never part of "all six"): the proj weight x centring grid, proj-w5 | proj-w20 | proj-ctr |
+# proj-w20-ctr (alignment weight 5 / 20, centred MedSigLIP targets; arms.sh).
 # 20,000 steps, batch 2 x accumulation 4, LR 1e-3, warm-up 100, LoRA rank 4 / alpha 16, k = 28,
 # t grid 100..900 with weights 1 1 1 1 1 1 1 0.5 0.5, guidance 1.0, 224 px, checkpoints every 500,
 # snapshots every 2,000 (the quality curve, quality_curve.sbatch). Jobs run at --nice=$NICE (default 0;
@@ -29,8 +31,7 @@ for a in "$@"; do
     case "$a" in
         --submit) DO_SUBMIT=1 ;;
         --smoke) DO_SMOKE=1 ;;
-        fm|sem|proj|semt-lo|semt-hi|web) WANT+=("$a") ;;
-        *) echo "unknown argument $a" >&2; exit 2 ;;
+        *) is_arm "$a" || { echo "unknown argument $a" >&2; exit 2; }; WANT+=("$a") ;;
     esac
 done
 check_clean_env
@@ -46,7 +47,7 @@ if [ "$DO_SMOKE" = 1 ]; then
 fi
 [ "${#WANT[@]}" -gt 0 ] || WANT=("${ARMS[@]}")
 for arm in "${WANT[@]}"; do
-    cmd=(sbatch --nice="$NICE" --job-name="cxr14-train-$arm" "--export=ALL,$COMMON,$(arm_env "$arm")" experiments/isaac/git10m/train.sbatch)
+    cmd=(sbatch --nice="$NICE" --job-name="cxr14-train-$arm" "--export=ALL,$(arm_export "$arm")" experiments/isaac/git10m/train.sbatch)
     echo "${cmd[*]}"
     [ "$DO_SUBMIT" = 1 ] && "${cmd[@]}"
 done

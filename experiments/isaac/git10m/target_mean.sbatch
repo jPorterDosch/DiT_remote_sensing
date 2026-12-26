@@ -1,6 +1,7 @@
 #!/bin/bash
 # CPU: frozen mean teacher token for centred alignment targets (target_mean.py). Success line TARGET_MEAN_OK.
-#   CORPUS cxr14|git10m   TARGET <align.target spec>   MODE pos|global   N images (default 4000)   OUT npz
+#   CORPUS cxr14|git10m   TARGET <align.target spec>   MODE pos|global   N training views (default 4000)   OUT npz
+#   HFLIP=1  the corpus trains with a random horizontal flip (Git-10M): N / 2 images, each with its mirror
 #SBATCH --job-name=target-mean
 #SBATCH -A isaac-utk0256
 #SBATCH --nodes=1
@@ -33,4 +34,4 @@ a = AlignConfig(target_center=f).identity()['target_center']; np.savez(f, mean=n
 assert a != AlignConfig(target_center=f).identity()['target_center'] and len(a) == 64
 print('TARGET_CENTER_IDENTITY_OK')"
 python3 experiments/isaac/git10m/target_mean.py --corpus "${CORPUS:?}" --target "${TARGET:?}" --mode "${MODE:-pos}" \
-    --n "${N:-4000}" --out "${OUT:?}" --float32
+    --n "${N:-4000}" --out "${OUT:?}" --float32 ${HFLIP:+--hflip}

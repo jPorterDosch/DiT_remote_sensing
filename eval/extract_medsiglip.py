@@ -15,8 +15,10 @@ Two input conditions, both reported:
 Writes <out-dir>/medsiglip448-<revision[:12]>_<view>_<dataset>_<split>.npz (the snapshot revision is
 in the name, so caches of two snapshots cannot be mixed) in the DINO cache layout, so the probe
 reads it as kind "dino": `cls` = the attention-pooled head embedding, `mp` = the mean of the
-last-layer patch tokens. eval.probe.official_dino picks MEDSIGLIP_OFFICIAL_VIEWS (cls | mp | clsmp)
-for these caches by their `preset`; there is no cls4 (SigLIP has no class token per block).
+last-layer patch tokens. eval.probe.official_dino picks MEDSIGLIP_OFFICIAL_VIEWS (cls | mp | clsmp | mp4 | clsmp4)
+for these caches by their `preset`. SigLIP has no class token per block, so the counterpart of DINO's
+cls4 (last-4-block CLS concat) is `mp4`: the mean patch token of each of the last 4 encoder layers, each
+through the final LayerNorm, concatenated oldest first (its last D columns equal `mp`).
 
 GATE (executed, prints PASS/FAIL): batch 0 of every split is pushed through the shipped
 SiglipImageProcessor as well, with its resample set to bilinear (the card's resize; the shipped
@@ -108,18 +110,19 @@ def gate(enc, x: torch.Tensor, view: str, processor) -> float:
 
 
 def extract(enc, paths: list[str], view: str, batch: int, processor=None):
-    cls_all, mp_all = [], []
+    cls_all, mp_all, mp4_all = [], [], []
     for i in range(0, len(paths), batch):
         xs = [load_image(p, view) for p in paths[i : i + batch]]
         x = torch.stack(xs)
         if i == 0 and processor is not None:
             gate(enc, x, view, processor)
-        tok, pooled = enc.encode(x)
+        tok, pooled, layers = enc.encode_layers(x, 4)
         cls_all.append(pooled.float().cpu().numpy())
         mp_all.append(tok.float().mean(dim=1).cpu().numpy())
+        mp4_all.append(layers.flatten(1).cpu().numpy())
         if i % (batch * 50) == 0:
             print(f"  {i}/{len(paths)}", flush=True)
-    return np.concatenate(cls_all), np.concatenate(mp_all)
+    return np.concatenate(cls_all), np.concatenate(mp_all), np.concatenate(mp4_all)
 
 
 def main(argv=None, encoder=None, processor=None) -> list[str]:
@@ -170,11 +173,12 @@ def main(argv=None, encoder=None, processor=None) -> list[str]:
         if os.path.exists(out):
             raise SystemExit(f"refusing to overwrite {out}")
         print(f"{split}: {len(paths)} images", flush=True)
-        cls_f, mp_f = extract(encoder, paths, args.view, args.batch, processor)
+        cls_f, mp_f, mp4_f = extract(encoder, paths, args.view, args.batch, processor)
         np.savez(
             out,
             cls=cls_f,
             mp=mp_f,
+            mp4=mp4_f,
             paths=np.array(paths),
             labels=y,
             preset=np.array(preset),
@@ -183,7 +187,7 @@ def main(argv=None, encoder=None, processor=None) -> list[str]:
             images=np.array(hashlib.sha1("\n".join(paths).encode()).hexdigest()[:16] + f"/{len(paths)}"),
             device=np.array(str(encoder.device)),
         )
-        print(f"cached cls {cls_f.shape} + mp {mp_f.shape} to {out}", flush=True)
+        print(f"cached cls {cls_f.shape} + mp {mp_f.shape} + mp4 {mp4_f.shape} to {out}", flush=True)
         outs.append(out)
     print("MEDSIGLIP_EXTRACT_OK", args.dataset, args.view)
     return outs

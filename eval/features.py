@@ -8,7 +8,7 @@ VIEW of it. Views reproduce exactly what the validated prototypes fed their prob
         t:<i>       DiTF-normalized single timestep i  (6ac arm A2)
         concat      DiTF-normalized all-t concat  (Q2 flux_7t)
   dino  cls | mp | clsmp | cls4 | cls4mp  (cls4 = last-4-block CLS concat; see DINO_OFFICIAL_VIEWS;
-        MedSigLIP caches use the same layout, cls = pooled head embedding, no cls4)
+        MedSigLIP caches use the same layout, cls = pooled head embedding, mp4 | clsmp4 in place of cls4)
   vae   full | pool8 | pool4 | pool2 | pool1  (Q1 poolings of the 16x32x32 clean latent;
         poolN = N x N grid x 16 ch: 1024 / 256 / 64 / 16-d. Q1's "pool 4x4 (256d)" arm is pool8)
 
@@ -37,16 +37,23 @@ DISCARD = [154, 1446]  # DiTF massive-activation channels
 # {1, 4} x use_avgpool (dinov3/eval/linear.py create_linear_input), selected on val with C.
 DINO_OFFICIAL_VIEWS = "cls,clsmp,cls4,cls4mp"
 # MedSigLIP probe rows (eval/extract_medsiglip.py) use the DINO cache layout with cls = the pooled
-# head embedding and mp = the mean patch token; there is no cls4 (design 7.2: pooled, mean patch, both).
-MEDSIGLIP_OFFICIAL_VIEWS = "cls,mp,clsmp"
+# head embedding and mp = the mean patch token (design 7.2: pooled, mean patch, both). SigLIP has no
+# per-block class token, so the counterpart of DINO's last-4-block candidates is mp4 (the mean patch token
+# of the last 4 layers, concatenated) and clsmp4; caches written before mp4 existed keep the three views.
+MEDSIGLIP_OFFICIAL_VIEWS = "cls,mp,clsmp,mp4,clsmp4"
+MEDSIGLIP_VIEWS_NO_MP4 = "cls,mp,clsmp"
 
 
 def dino_default_views(d) -> str:
     """The official candidate views of a kind-"dino" cache: MedSigLIP caches (eval/extract_medsiglip.py,
-    `preset` medsiglip...) have no cls4, so they get MEDSIGLIP_OFFICIAL_VIEWS; every DINO cache gets
-    DINO_OFFICIAL_VIEWS. A spec / --view that names views explicitly overrides this."""
-    preset = str(d["preset"]) if "preset" in getattr(d, "files", d) else ""
-    return MEDSIGLIP_OFFICIAL_VIEWS if preset.startswith("medsiglip") else DINO_OFFICIAL_VIEWS
+    `preset` medsiglip...) have no cls4, so they get MEDSIGLIP_OFFICIAL_VIEWS (MEDSIGLIP_VIEWS_NO_MP4 for
+    a cache without mp4); every DINO cache gets DINO_OFFICIAL_VIEWS. A spec / --view that names views
+    explicitly overrides this."""
+    files = getattr(d, "files", d)
+    preset = str(d["preset"]) if "preset" in files else ""
+    if not preset.startswith("medsiglip"):
+        return DINO_OFFICIAL_VIEWS
+    return MEDSIGLIP_OFFICIAL_VIEWS if "mp4" in files else MEDSIGLIP_VIEWS_NO_MP4
 
 
 # cv/budget/mlp identity: the ordered image set every paired arm must consume. The
@@ -297,6 +304,8 @@ def view(kind: str, d, spec: str):
             "clsmp": ["cls", "mp"],
             "cls4": ["cls4"],
             "cls4mp": ["cls4", "mp"],
+            "mp4": ["mp4"],
+            "clsmp4": ["cls", "mp4"],
         }
         if spec in fields:  # read only the requested arrays: banked files have no cls4
             X = np.concatenate([d[f] for f in fields[spec]], axis=1)

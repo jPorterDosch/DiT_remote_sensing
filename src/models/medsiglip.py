@@ -159,6 +159,31 @@ class MedSigLIP:
             raise RuntimeError(f"expected a square {self.grid}x{self.grid} token grid, got {n} tokens")
         return tok, out.pooler_output
 
+    @torch.no_grad()
+    def encode_layers(
+        self, imgs: torch.Tensor, n: int = 4
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """encode() plus the mean patch token of each of the last n encoder layers, (B, n, D), oldest first.
+        Every layer goes through the tower's final LayerNorm (as DINO's get_intermediate_layers norms each
+        block), so the last entry is the mean of encode()'s patch tokens -- checked here on every call."""
+        vm = self.model.vision_model
+        out = self.model(pixel_values=self.prepare(imgs), output_hidden_states=True)
+        hs = out.hidden_states  # embeddings + one entry per layer, before the final LayerNorm
+        if len(hs) - 1 < n:
+            raise RuntimeError(f"the tower has {len(hs) - 1} layers, asked for the last {n}")
+        tok = out.last_hidden_state
+        if tok.shape[1] != self.grid * self.grid:
+            raise RuntimeError(
+                f"expected a square {self.grid}x{self.grid} token grid, got {tok.shape[1]} tokens"
+            )
+        layers = torch.stack([vm.post_layernorm(h).float().mean(dim=1) for h in hs[-n:]], dim=1)
+        d = float((layers[:, -1] - tok.float().mean(dim=1)).abs().max())
+        if d > 1e-4:
+            raise RuntimeError(
+                f"last-layer mean patch differs from encode()'s by {d:.2e}: hidden_states layout changed"
+            )
+        return tok, out.pooler_output, layers
+
 
 if __name__ == "__main__":  # login node: download (gated; `huggingface-cli login` first) and print the pin
     snap = snapshot()
