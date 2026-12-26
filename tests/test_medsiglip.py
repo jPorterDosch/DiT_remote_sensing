@@ -44,7 +44,7 @@ def enc():
         patch_size=14,
         hidden_size=16,
         intermediate_size=32,
-        num_hidden_layers=1,
+        num_hidden_layers=4,
         num_attention_heads=2,
     )
     return MedSigLIP("cpu", model=transformers.SiglipVisionModel(cfg), info=dict(INFO))
@@ -128,7 +128,7 @@ def _snapshot(tmp_path, rename=None):
         text_config=dict(
             hidden_size=16,
             intermediate_size=32,
-            num_hidden_layers=1,
+            num_hidden_layers=4,
             num_attention_heads=2,
             vocab_size=64,
             max_position_embeddings=16,
@@ -138,7 +138,7 @@ def _snapshot(tmp_path, rename=None):
             patch_size=14,
             hidden_size=16,
             intermediate_size=32,
-            num_hidden_layers=1,
+            num_hidden_layers=4,
             num_attention_heads=2,
         ),
     )
@@ -229,6 +229,9 @@ def test_extract_writes_the_dino_layout_and_the_probe_views_read_it(enc, tmp_pat
     assert len(outs) == 3
     d = np.load(outs[0])
     assert d["cls"].shape == (3, 16) and d["mp"].shape == (3, 16) and "cls4" not in d.files
+    assert d["mp4"].shape == (3, 64)  # last 4 layers' mean patch tokens; the newest layer's block is mp
+    np.testing.assert_allclose(d["mp4"][:, -16:], d["mp"], atol=1e-5)
+    assert np.abs(d["mp4"][:, :16] - d["mp"]).max() > 1e-3  # an earlier layer is a different vector
     for v in F.MEDSIGLIP_OFFICIAL_VIEWS.split(","):
         kind, X = F.view("dino", d, v)
         assert kind == "plain" and X.shape[0] == 3
@@ -310,5 +313,8 @@ def test_probe_reads_a_medsiglip_cache_with_its_own_views(enc, tmp_path, monkeyp
     args = SimpleNamespace(dataset="chestxray14", features=pattern, view=None, sizes=None)
     cands = PR.official_dino(args)[0]
     assert sorted(cands) == sorted(F.MEDSIGLIP_OFFICIAL_VIEWS.split(","))  # no cls4 view is requested
+    assert cands["mp4"][0].shape[1] == 64 and cands["clsmp4"][0].shape[1] == 80
+    old = {"preset": np.array("medsiglip448-rev_224up"), "cls": 0, "mp": 0}  # a cache from before mp4
+    assert F.dino_default_views(old) == F.MEDSIGLIP_VIEWS_NO_MP4
     assert all(len(v) == 3 and v[0].shape[0] == 4 for v in cands.values())
     assert F.dino_default_views({"preset": np.array("dinov3_vit7b16_sat")}) == F.DINO_OFFICIAL_VIEWS
